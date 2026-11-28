@@ -39,10 +39,16 @@ class Settings(BaseSettings):
     whisper_device: str = "cpu"
     whisper_language: str = ""
 
-    # Small API-hosted LLM (OpenAI-compatible)
-    llm_api_base: str = "https://api.openai.com/v1"
+    # Primary LLM (Gemini OpenAI-compatible or any OpenAI-compatible endpoint)
+    llm_api_base: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     llm_api_key: str = ""
-    llm_model: str = "gpt-4o-mini"
+    llm_model: str = "gemma-3-27b-it"
+    llm_preferred_families: str = "hydrogen,gemma,flash-lite,flash"
+
+    # Fallback LLM (OpenRouter / opencode/free)
+    llm_fallback_api_base: str = "https://openrouter.ai/api/v1"
+    llm_fallback_api_key: str = ""
+    llm_fallback_model: str = "opencode/free"
 
     # Notifications (ntfy)
     ntfy_url: str = "https://ntfy.sh"

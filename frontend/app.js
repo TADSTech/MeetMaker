@@ -1,11 +1,69 @@
 let selectedMode = "record";
+let activeFilter = "all";
 let currentSessionId = null;
+let cachedMeetings = [];
+
+const IS_DEMO_MODE =
+  new URLSearchParams(window.location.search).get("demo") === "1" ||
+  window.location.protocol === "file:";
+
+const DEMO_PROFILES = [
+  { profile: "general-meeting", description: "Default passive recording" },
+  { profile: "online-class", description: "Lectures with test/CA alerts" },
+  { profile: "seminar", description: "Seminars and key takeaways" },
+];
+
+const DEMO_MEETINGS = [
+  {
+    id: "demo-1",
+    title: "Entrepreneurship Seminar",
+    provider: "google_meet",
+    mode: "record",
+    profile: "seminar",
+    status: "COMPLETED",
+    duration_seconds: 3360,
+    error_message: null,
+  },
+  {
+    id: "demo-2",
+    title: "Mathematics Lecture",
+    provider: "zoom",
+    mode: "record",
+    profile: "online-class",
+    status: "QUEUED",
+    duration_seconds: 2700,
+    error_message: null,
+  },
+];
+
+const DEMO_REPORTS = {
+  "demo-1": {
+    summary: {
+      summary_text:
+        "- Discussed customer discovery interviews and MVP validation.\n- Guest speaker emphasized shipping a record-first workflow before adding real-time complexity.",
+      action_items: [
+        "Submit 3 customer interview notes before next session",
+        "Review lean canvas draft with team",
+      ],
+      deadlines: ["Pitch deck draft due Friday at 5:00 PM"],
+    },
+    transcript: {
+      language: "en",
+      cleaned_text:
+        "[00:12] Welcome everyone to the Entrepreneurship Seminar.\n[01:45] Important announcement: pitch deck drafts are due Friday at 5:00 PM.",
+    },
+  },
+  "demo-2": { summary: null, transcript: null },
+};
 
 function getApiKey() {
   return localStorage.getItem("meetmaker_api_key") || "";
 }
 
 async function apiFetch(path, options = {}) {
+  if (IS_DEMO_MODE) {
+    return handleDemoFetch(path, options);
+  }
   const headers = new Headers(options.headers || {});
   const key = getApiKey();
   if (key) {
@@ -27,6 +85,50 @@ async function apiFetch(path, options = {}) {
   return res.json();
 }
 
+function handleDemoFetch(path, options = {}) {
+  const method = (options.method || "GET").toUpperCase();
+  if (path === "/health") return { status: "ok", active_meetings: 0 };
+  if (path === "/api/rules/profiles") return DEMO_PROFILES;
+  if (path.startsWith("/api/rules/profiles/")) {
+    const name = path.split("/").pop();
+    return {
+      profile: { profile: name },
+      yaml_content: `profile: ${name}\nmode: record\ntriggers:\n  - phrase: "test"\n    severity: critical\n    notification: true\n`,
+    };
+  }
+  if (path === "/api/meetings" && method === "GET") return DEMO_MEETINGS;
+  if (path === "/api/meetings" && method === "POST") {
+    const body = JSON.parse(options.body || "{}");
+    const created = {
+      id: `demo-${Date.now()}`,
+      title: body.title || "Untitled Meeting",
+      provider: body.meeting_url?.includes("zoom") ? "zoom" : "google_meet",
+      mode: body.mode || "record",
+      profile: body.profile || "general-meeting",
+      status: "RECORDING",
+      duration_seconds: null,
+      error_message: null,
+    };
+    DEMO_MEETINGS.unshift(created);
+    return created;
+  }
+  if (path.startsWith("/api/meetings/") && method === "GET") {
+    const id = path.split("/").pop();
+    return DEMO_MEETINGS.find((m) => m.id === id) || DEMO_MEETINGS[0];
+  }
+  if (path.startsWith("/api/meetings/") && method === "DELETE") {
+    const id = path.split("/").pop();
+    const idx = DEMO_MEETINGS.findIndex((m) => m.id === id);
+    if (idx !== -1) DEMO_MEETINGS.splice(idx, 1);
+    return null;
+  }
+  if (path.startsWith("/api/transcripts/")) {
+    const id = path.split("/").pop();
+    return DEMO_REPORTS[id] || { summary: null, transcript: null };
+  }
+  return {};
+}
+
 function showToast(message) {
   const toast = document.getElementById("toast");
   toast.textContent = message;
@@ -36,7 +138,7 @@ function showToast(message) {
 
 function openModal({ title, message, showInput = false, initialValue = "", confirmText = "Confirm" }) {
   return new Promise((resolve) => {
-    const backdrop = document.getElementById("modalBackdrop");
+    const dialog = document.getElementById("modalDialog");
     const titleEl = document.getElementById("modalTitle");
     const msgEl = document.getElementById("modalMessage");
     const inputWrap = document.getElementById("modalInputWrap");
@@ -55,41 +157,62 @@ function openModal({ title, message, showInput = false, initialValue = "", confi
       inputWrap.classList.add("hidden");
     }
 
-    backdrop.classList.remove("hidden");
-
     const cleanup = (result) => {
-      backdrop.classList.add("hidden");
       cancelBtn.onclick = null;
       confirmBtn.onclick = null;
+      dialog.oncancel = null;
+      if (dialog.open) dialog.close();
       resolve(result);
     };
 
     cancelBtn.onclick = () => cleanup(null);
     confirmBtn.onclick = () => cleanup(showInput ? inputEl.value : true);
+    dialog.oncancel = () => cleanup(null);
+    dialog.showModal();
   });
 }
 
-function badgeClass(status) {
-  if (status === "COMPLETED") return "badge-completed";
-  if (["JOINING", "WAITING", "RECORDING", "FINALIZING"].includes(status)) return "badge-active";
-  if (["QUEUED", "PROCESSING"].includes(status)) return "badge-queued";
-  return "badge-failed";
+function statusClass(status) {
+  if (status === "COMPLETED") return "status-completed";
+  if (["JOINING", "WAITING", "RECORDING", "FINALIZING"].includes(status)) return "status-active";
+  if (["QUEUED", "PROCESSING"].includes(status)) return "status-queued";
+  return "status-failed";
+}
+
+function statusLabel(status) {
+  if (status === "COMPLETED") return "Completed";
+  if (status === "QUEUED") return "Queued";
+  if (status === "PROCESSING") return "Processing";
+  if (status === "RECORDING") return "Recording";
+  return status.charAt(0) + status.slice(1).toLowerCase().replace("_", " ");
+}
+
+const SESSION_PHOTOS = [
+  "/assets/seminar.jpg",
+  "/assets/lecture.jpg",
+];
+
+function formatProvider(provider) {
+  return provider === "zoom" ? "Zoom" : "Google Meet";
 }
 
 function switchView(viewName) {
   document.getElementById("dashboardView").classList.toggle("hidden", viewName !== "dashboard");
+  document.getElementById("captureView").classList.toggle("hidden", viewName !== "capture");
   document.getElementById("detailView").classList.toggle("hidden", viewName !== "detail");
   document.getElementById("rulesView").classList.toggle("hidden", viewName !== "rules");
+
+  document.querySelectorAll(".nav-item[data-nav]").forEach((btn) => {
+    const navTarget = btn.dataset.nav;
+    const isActive = navTarget === viewName || (viewName === "detail" && navTarget === "dashboard");
+    btn.classList.toggle("active", isActive);
+  });
 }
 
 async function checkHealth() {
   try {
-    const data = await apiFetch("/health");
-    const dot = document.getElementById("healthDot");
-    dot.classList.toggle("ok", data.status === "ok");
-  } catch (_) {
-    document.getElementById("healthDot").classList.remove("ok");
-  }
+    await apiFetch("/health");
+  } catch (_) {}
 }
 
 async function loadProfiles() {
@@ -113,29 +236,58 @@ async function loadProfiles() {
   } catch (_) {}
 }
 
+function renderMeetingsList() {
+  const listEl = document.getElementById("meetingsList");
+  const filtered = cachedMeetings.filter((m) => {
+    if (activeFilter === "all") return true;
+    if (activeFilter === "ACTIVE") {
+      return ["CREATED", "JOINING", "WAITING", "RECORDING", "FINALIZING"].includes(m.status);
+    }
+    if (activeFilter === "QUEUED") {
+      return ["QUEUED", "PROCESSING"].includes(m.status);
+    }
+    return m.status === activeFilter;
+  });
+
+  if (!filtered.length) {
+    listEl.innerHTML = '<p class="empty-state">No sessions match this filter.</p>';
+    return;
+  }
+
+  listEl.innerHTML = "";
+  filtered.forEach((m, idx) => {
+    const card = document.createElement("article");
+    card.className = "trail-card";
+    const mins = m.duration_seconds ? `${Math.max(1, Math.round(m.duration_seconds / 60))} min` : "Live";
+    const photoUrl = SESSION_PHOTOS[idx % SESSION_PHOTOS.length];
+    card.innerHTML = `
+      <div class="trail-banner">
+        <img class="trail-photo" src="${photoUrl}" alt="${escapeHtml(m.title)}" loading="lazy" />
+      </div>
+      <div class="trail-body">
+        <div class="trail-title-row">
+          <h3 class="trail-title">${escapeHtml(m.title)}</h3>
+          <span class="status-text ${statusClass(m.status)}">${escapeHtml(statusLabel(m.status))}</span>
+        </div>
+        <div class="trail-meta">
+          <span>${escapeHtml(formatProvider(m.provider))}</span>
+          <span>&middot;</span>
+          <span>${escapeHtml(mins)}</span>
+          <span>&middot;</span>
+          <span>${escapeHtml(m.profile)}</span>
+        </div>
+      </div>
+    `;
+    card.onclick = () => openMeetingDetail(m.id);
+    listEl.appendChild(card);
+  });
+}
+
 async function loadMeetings() {
   const listEl = document.getElementById("meetingsList");
   try {
-    const meetings = await apiFetch("/api/meetings");
-    if (!meetings.length) {
-      listEl.innerHTML = '<p class="empty-state">No meetings yet.</p>';
-      return;
-    }
-    listEl.innerHTML = "";
-    meetings.forEach((m) => {
-      const item = document.createElement("div");
-      item.className = "meeting-item";
-      const mins = m.duration_seconds ? `${Math.max(1, Math.round(m.duration_seconds / 60))} min` : m.mode;
-      item.innerHTML = `
-        <div>
-          <strong>${escapeHtml(m.title)}</strong>
-          <div class="meeting-meta">${escapeHtml(m.provider)} · ${escapeHtml(mins)}</div>
-        </div>
-        <span class="badge ${badgeClass(m.status)}">${escapeHtml(m.status)}</span>
-      `;
-      item.onclick = () => openMeetingDetail(m.id);
-      listEl.appendChild(item);
-    });
+    cachedMeetings = await apiFetch("/api/meetings");
+    renderMeetingsList();
   } catch (err) {
     listEl.innerHTML = `<p class="empty-state">${escapeHtml(err.message)}</p>`;
   }
@@ -145,7 +297,7 @@ async function openMeetingDetail(sessionId) {
   currentSessionId = sessionId;
   switchView("detail");
   const card = document.getElementById("detailCard");
-  card.innerHTML = "<p class='empty-state'>Loading...</p>";
+  card.innerHTML = '<div class="card"><p class="empty-state">Loading session...</p></div>';
 
   try {
     const [meeting, report] = await Promise.all([
@@ -154,52 +306,67 @@ async function openMeetingDetail(sessionId) {
     ]);
 
     const isActive = ["CREATED", "JOINING", "WAITING", "RECORDING", "FINALIZING"].includes(meeting.status);
-    let actionsHtml = "";
-    if (isActive) {
-      actionsHtml += `<button class="danger-btn" id="stopMeetingBtn" type="button">Stop Meeting</button>`;
-    } else {
-      actionsHtml += `<button class="danger-btn" id="deleteMeetingBtn" type="button">Delete</button>`;
-    }
+    const mins = meeting.duration_seconds ? `${Math.max(1, Math.round(meeting.duration_seconds / 60))} min` : "In progress";
 
-    const summaryHtml = report.summary
+    const summaryBody = report.summary
       ? `
-        <div class="detail-block">
-          <strong>Summary</strong>
-          <pre>${escapeHtml(report.summary.summary_text)}</pre>
-        </div>
-        <div class="detail-block">
-          <strong>Action Items</strong>
-          <pre>${escapeHtml((report.summary.action_items || []).join("\n") || "None")}</pre>
-        </div>
-        <div class="detail-block">
-          <strong>Deadlines</strong>
-          <pre>${escapeHtml((report.summary.deadlines || []).join("\n") || "None")}</pre>
-        </div>
+        <div class="detail-subhead">Overview</div>
+        <pre>${escapeHtml(report.summary.summary_text)}</pre>
       `
-      : `<div class="detail-block"><em>Summary not ready yet (${escapeHtml(meeting.status)}).</em></div>`;
+      : `<p class="muted-copy">Summary not ready yet (${escapeHtml(meeting.status)}).</p>`;
 
-    const transcriptHtml = report.transcript
+    const actionsBody = report.summary
       ? `
-        <div class="detail-block">
-          <strong>Transcript (${escapeHtml(report.transcript.language)})</strong>
-          <pre>${escapeHtml(report.transcript.cleaned_text || report.transcript.raw_text)}</pre>
-        </div>
+        <div class="detail-subhead">Action Items</div>
+        <pre>${escapeHtml((report.summary.action_items || []).join("\n") || "None recorded")}</pre>
+        <div class="detail-subhead">Deadlines</div>
+        <pre>${escapeHtml((report.summary.deadlines || []).join("\n") || "None recorded")}</pre>
       `
-      : "";
+      : `<p class="muted-copy">Action items will appear after processing.</p>`;
+
+    const transcriptBody = report.transcript
+      ? `
+        <div class="detail-subhead">Transcript (${escapeHtml(report.transcript.language)})</div>
+        <pre>${escapeHtml(report.transcript.cleaned_text || report.transcript.raw_text)}</pre>
+      `
+      : `<p class="muted-copy">Transcript not generated yet.</p>`;
 
     card.innerHTML = `
-      <div class="section-header">
-        <div>
-          <h2 style="margin:0">${escapeHtml(meeting.title)}</h2>
-          <div class="meeting-meta">${escapeHtml(meeting.provider)} · ${escapeHtml(meeting.profile)}</div>
+      <div class="card">
+        <div class="section-header">
+          <h2 class="section-title">${escapeHtml(meeting.title)}</h2>
+          <span class="status-text ${statusClass(meeting.status)}">${escapeHtml(statusLabel(meeting.status))}</span>
         </div>
-        <span class="badge ${badgeClass(meeting.status)}">${escapeHtml(meeting.status)}</span>
+        <div class="stats-strip">
+          <div class="stat-cell"><small>Duration</small><strong>${escapeHtml(mins)}</strong></div>
+          <div class="stat-cell"><small>Provider</small><strong>${escapeHtml(formatProvider(meeting.provider))}</strong></div>
+          <div class="stat-cell"><small>Profile</small><strong>${escapeHtml(meeting.profile)}</strong></div>
+        </div>
+        <div class="detail-tabs">
+          <button type="button" class="detail-tab active" data-tab="summary">Summary</button>
+          <button type="button" class="detail-tab" data-tab="actions">Actions</button>
+          <button type="button" class="detail-tab" data-tab="transcript">Transcript</button>
+        </div>
+        <div id="tabSummary" class="detail-content">${summaryBody}</div>
+        <div id="tabActions" class="detail-content hidden">${actionsBody}</div>
+        <div id="tabTranscript" class="detail-content hidden">${transcriptBody}</div>
+        ${meeting.error_message ? `<div class="detail-subhead">Error</div><pre>${escapeHtml(meeting.error_message)}</pre>` : ""}
+        <div class="detail-actions">
+          ${isActive ? '<button class="danger-btn" id="stopMeetingBtn" type="button">Stop &amp; Finalize</button>' : '<button class="danger-btn" id="deleteMeetingBtn" type="button">Delete Session</button>'}
+        </div>
       </div>
-      <div style="margin-top:12px; display:flex; gap:8px;">${actionsHtml}</div>
-      ${meeting.error_message ? `<div class="detail-block"><strong>Error:</strong> ${escapeHtml(meeting.error_message)}</div>` : ""}
-      ${summaryHtml}
-      ${transcriptHtml}
     `;
+
+    card.querySelectorAll(".detail-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        card.querySelectorAll(".detail-tab").forEach((t) => t.classList.remove("active"));
+        tab.classList.add("active");
+        const target = tab.dataset.tab;
+        document.getElementById("tabSummary").classList.toggle("hidden", target !== "summary");
+        document.getElementById("tabActions").classList.toggle("hidden", target !== "actions");
+        document.getElementById("tabTranscript").classList.toggle("hidden", target !== "transcript");
+      });
+    });
 
     const stopBtn = document.getElementById("stopMeetingBtn");
     if (stopBtn) {
@@ -224,7 +391,7 @@ async function openMeetingDetail(sessionId) {
       };
     }
   } catch (err) {
-    card.innerHTML = `<p class="empty-state">${escapeHtml(err.message)}</p>`;
+    card.innerHTML = `<div class="card"><p class="empty-state">${escapeHtml(err.message)}</p></div>`;
   }
 }
 
@@ -241,6 +408,34 @@ document.querySelectorAll(".mode-btn").forEach((btn) => {
     document.querySelectorAll(".mode-btn").forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
     selectedMode = btn.dataset.mode;
+  });
+});
+
+document.querySelectorAll(".chip[data-filter]").forEach((chip) => {
+  chip.addEventListener("click", () => {
+    document.querySelectorAll(".chip[data-filter]").forEach((c) => c.classList.remove("active"));
+    chip.classList.add("active");
+    activeFilter = chip.dataset.filter;
+    renderMeetingsList();
+  });
+});
+
+document.getElementById("openCaptureBarBtn").addEventListener("click", () => {
+  switchView("capture");
+  document.getElementById("meetingUrl").focus();
+});
+
+document.querySelectorAll(".nav-item[data-nav]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const target = btn.dataset.nav;
+    switchView(target);
+    if (target === "rules") {
+      const select = document.getElementById("rulesProfileSelect");
+      if (select.value) {
+        const data = await apiFetch(`/api/rules/profiles/${select.value}`);
+        document.getElementById("rulesYamlEditor").value = data.yaml_content;
+      }
+    }
   });
 });
 
@@ -262,18 +457,17 @@ document.getElementById("newMeetingForm").addEventListener("submit", async (e) =
     document.getElementById("meetingUrl").value = "";
     document.getElementById("meetingTitle").value = "";
     showToast("Meeting session started");
+    switchView("dashboard");
     loadMeetings();
   } catch (err) {
     await openModal({ title: "Could Not Start Meeting", message: err.message, confirmText: "OK" });
   }
 });
 
-document.getElementById("refreshBtn").addEventListener("click", loadMeetings);
 document.getElementById("backToDashBtn").addEventListener("click", () => {
   switchView("dashboard");
   loadMeetings();
 });
-document.getElementById("backFromRulesBtn").addEventListener("click", () => switchView("dashboard"));
 
 document.getElementById("settingsBtn").addEventListener("click", async () => {
   const val = await openModal({
@@ -287,15 +481,6 @@ document.getElementById("settingsBtn").addEventListener("click", async () => {
     localStorage.setItem("meetmaker_api_key", val.trim());
     showToast("Settings saved");
     loadMeetings();
-  }
-});
-
-document.getElementById("rulesBtn").addEventListener("click", async () => {
-  switchView("rules");
-  const select = document.getElementById("rulesProfileSelect");
-  if (select.value) {
-    const data = await apiFetch(`/api/rules/profiles/${select.value}`);
-    document.getElementById("rulesYamlEditor").value = data.yaml_content;
   }
 });
 

@@ -40,12 +40,14 @@ class FakeTranscriber:
 def test_env(tmp_path: Path):
     data_dir = tmp_path / "meetmaker_data"
     settings = Settings(
+        _env_file=None,
         data_dir=data_dir,
         database_url=f"sqlite:///{(tmp_path / 'test.db').as_posix()}",
         config_dir=Path("config"),
         api_key="",
         ntfy_topic="",
         llm_api_key="",
+        llm_fallback_api_key="",
     )
     settings.ensure_directories()
     engine = build_engine(settings.resolved_database_url)

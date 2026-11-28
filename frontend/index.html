@@ -2,31 +2,59 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
-  <meta name="theme-color" content="#0b1020" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#F7F7F4" />
   <title>MeetMaker</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <div class="app-shell">
+    <!-- Top Brand Header -->
     <header class="topbar">
       <div class="brand">
-        <span class="dot" id="healthDot"></span>
-        <div>
-          <h1>MeetMaker</h1>
-          <p class="subtitle">Capture first. Understand later.</p>
-        </div>
-      </div>
-      <div class="topbar-actions">
-        <button class="icon-btn" id="rulesBtn" type="button" title="Rules">Rules</button>
-        <button class="icon-btn" id="settingsBtn" type="button" title="Settings">Settings</button>
+        <h1>MeetMaker</h1>
+        <p class="subtitle">Capture first. Understand later.</p>
       </div>
     </header>
 
-    <main id="dashboardView">
-      <section class="card">
-        <h2 class="section-label">NEW MEETING</h2>
+    <!-- Explore / Meetings Feed View -->
+    <main id="dashboardView" class="view-pane">
+      <!-- AllTrails-style Pill Launcher Bar -->
+      <button type="button" class="pill-launcher" id="openCaptureBarBtn">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8"/>
+          <path d="m21 21-4.3-4.3"/>
+        </svg>
+        <span>Paste Google Meet or Zoom link...</span>
+        <span class="pill-cta">Join</span>
+      </button>
+
+      <!-- Horizontal Filter Chips -->
+      <div class="chip-strip" id="filterChips" role="tablist" aria-label="Filter meetings">
+        <button type="button" class="chip active" data-filter="all">All</button>
+        <button type="button" class="chip" data-filter="COMPLETED">Completed</button>
+        <button type="button" class="chip" data-filter="ACTIVE">Active</button>
+        <button type="button" class="chip" data-filter="QUEUED">Queued</button>
+      </div>
+
+      <div class="section-header">
+        <h2 class="section-title">Recent Sessions</h2>
+      </div>
+
+      <div id="meetingsList" class="meetings-list">
+        <p class="empty-state">No meetings yet.</p>
+      </div>
+    </main>
+
+    <!-- Capture / New Meeting View -->
+    <main id="captureView" class="view-pane hidden">
+      <div class="card capture-card">
+        <div class="capture-header">
+          <h2 class="section-title">Start a Capture</h2>
+          <p class="muted-copy">Join passively, record audio, and process after the call.</p>
+        </div>
+
         <form id="newMeetingForm">
           <label class="field">
             <span>Meeting URL</span>
@@ -39,7 +67,7 @@
           </label>
 
           <label class="field">
-            <span>Title (optional)</span>
+            <span>Session Title (optional)</span>
             <input
               type="text"
               id="meetingTitle"
@@ -48,79 +76,109 @@
           </label>
 
           <div class="field">
-            <span>Processing mode</span>
+            <span>Operating Mode</span>
             <div class="mode-grid">
               <button type="button" class="mode-btn active" data-mode="record">
                 <strong>Record &amp; Process</strong>
-                <small>Default</small>
+                <small>Default · Passive</small>
               </button>
               <button type="button" class="mode-btn" data-mode="live">
                 <strong>Live Attention</strong>
-                <small>Optional</small>
+                <small>Optional · Alerts</small>
               </button>
             </div>
           </div>
 
           <label class="field">
-            <span>PROFILE</span>
+            <span>Profile Rules</span>
             <select id="meetingProfile">
-              <option value="general-meeting">General Meeting</option>
-              <option value="online-class">Online Class</option>
-              <option value="seminar">Seminar</option>
+              <option value="general-meeting">general-meeting</option>
+              <option value="online-class">online-class</option>
+              <option value="seminar">seminar</option>
             </select>
           </label>
 
           <button type="submit" class="primary-btn">Start Meeting</button>
         </form>
-      </section>
-
-      <section class="card">
-        <div class="section-header">
-          <h2 class="section-label">RECENT MEETINGS</h2>
-          <button class="text-btn" id="refreshBtn" type="button">Refresh</button>
-        </div>
-        <div id="meetingsList" class="meetings-list">
-          <p class="empty-state">No meetings yet.</p>
-        </div>
-      </section>
+      </div>
     </main>
 
-    <main id="detailView" class="hidden">
-      <button class="text-btn back-btn" id="backToDashBtn" type="button">&larr; Back</button>
-      <section class="card" id="detailCard"></section>
+    <!-- Meeting Detail View -->
+    <main id="detailView" class="view-pane hidden">
+      <button class="back-pill" id="backToDashBtn" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m15 18-6-6 6-6"/>
+        </svg>
+        <span>Sessions</span>
+      </button>
+      <section id="detailCard"></section>
     </main>
 
-    <main id="rulesView" class="hidden">
-      <button class="text-btn back-btn" id="backFromRulesBtn" type="button">&larr; Back</button>
-      <section class="card">
-        <h2 class="section-label">PROFILE RULES (YAML)</h2>
+    <!-- Rules Editor View -->
+    <main id="rulesView" class="view-pane hidden">
+      <div class="card">
+        <h2 class="section-title">Profile Rules (YAML)</h2>
+        <p class="muted-copy rules-lede">Declarative triggers and notification rules per meeting type.</p>
         <label class="field">
           <span>Select Profile</span>
           <select id="rulesProfileSelect"></select>
         </label>
         <label class="field">
           <span>YAML Configuration</span>
-          <textarea id="rulesYamlEditor" rows="14" spellcheck="false"></textarea>
+          <textarea id="rulesYamlEditor" rows="13" spellcheck="false"></textarea>
         </label>
         <button class="primary-btn" id="saveRulesBtn" type="button">Save Profile</button>
-      </section>
+      </div>
     </main>
+
+    <!-- Floating Bottom Navigation (AllTrails iOS Pattern) -->
+    <nav class="bottom-nav" aria-label="Primary navigation">
+      <button type="button" class="nav-item active" data-nav="dashboard">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+          <polyline points="9 22 9 12 15 12 15 22"/>
+        </svg>
+        <span>Explore</span>
+      </button>
+      <button type="button" class="nav-item" data-nav="capture">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"/>
+          <line x1="12" y1="8" x2="12" y2="16"/>
+          <line x1="8" y1="12" x2="16" y2="12"/>
+        </svg>
+        <span>Capture</span>
+      </button>
+      <button type="button" class="nav-item" data-nav="rules">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+          <polyline points="14 2 14 8 20 8"/>
+          <line x1="16" y1="13" x2="8" y2="13"/>
+          <line x1="16" y1="17" x2="8" y2="17"/>
+        </svg>
+        <span>Rules</span>
+      </button>
+      <button type="button" class="nav-item" id="settingsBtn">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+        <span>Settings</span>
+      </button>
+    </nav>
   </div>
 
-  <!-- Custom Modal Dialog (replaces native alert/confirm/prompt) -->
-  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card">
-      <h3 id="modalTitle">Notice</h3>
-      <p id="modalMessage"></p>
-      <div id="modalInputWrap" class="hidden">
-        <input type="password" id="modalInput" placeholder="Enter API key (leave empty if none)" />
-      </div>
-      <div class="modal-actions">
-        <button id="modalCancelBtn" class="secondary-btn" type="button">Cancel</button>
-        <button id="modalConfirmBtn" class="primary-btn" type="button">OK</button>
-      </div>
+  <!-- Custom Native Dialog (replaces window.alert/confirm/prompt) -->
+  <dialog id="modalDialog" class="modal-card">
+    <h3 id="modalTitle">Notice</h3>
+    <p id="modalMessage"></p>
+    <div id="modalInputWrap" class="hidden">
+      <input type="password" id="modalInput" placeholder="Enter API key (leave empty if none)" />
     </div>
-  </div>
+    <div class="modal-actions">
+      <button id="modalCancelBtn" class="secondary-btn" type="button">Cancel</button>
+      <button id="modalConfirmBtn" class="primary-btn" type="button">OK</button>
+    </div>
+  </dialog>
 
   <div id="toast" class="toast hidden"></div>
 

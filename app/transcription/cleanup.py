@@ -1,11 +1,7 @@
-"""Transcript cleanup using a small API-hosted LLM with deterministic fallback."""
-
-import logging
-import httpx
+"""Transcript cleanup using the distilled LLM router with deterministic fallback."""
 
 from app.config import Settings
-
-logger = logging.getLogger(__name__)
+from app.intelligence.llm_router import call_llm_with_fallback
 
 CLEANUP_SYSTEM_PROMPT = (
     "You are a careful meeting transcript editor. Clean up obvious ASR transcription errors, "
@@ -20,33 +16,8 @@ async def call_llm_chat(
     user_prompt: str,
     temperature: float = 0.2,
 ) -> str | None:
-    """Call an OpenAI-compatible chat completions endpoint. Returns None if unconfigured or failed."""
-    if not settings.llm_api_key.strip():
-        return None
-
-    url = f"{settings.llm_api_base.rstrip('/')}/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {settings.llm_api_key}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "model": settings.llm_model,
-        "temperature": temperature,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(url, json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
-            return data["choices"][0]["message"]["content"].strip()
-    except Exception as exc:
-        logger.warning("LLM API call failed: %s", exc)
-        return None
+    """Call the primary/fallback LLM router. Returns None if unconfigured or all fail."""
+    return await call_llm_with_fallback(settings, system_prompt, user_prompt, temperature)
 
 
 async def cleanup_transcript(settings: Settings, raw_transcript: str) -> str:
@@ -54,12 +25,10 @@ async def cleanup_transcript(settings: Settings, raw_transcript: str) -> str:
     if not raw_transcript.strip():
         return ""
 
-    if not settings.llm_api_key.strip():
-        # Deterministic fallback: normalize whitespace while preserving lines
+    if not settings.llm_api_key.strip() and not settings.llm_fallback_api_key.strip():
         lines = [" ".join(line.split()) for line in raw_transcript.splitlines() if line.strip()]
         return "\n".join(lines)
 
-    # Process in ~6000-char chunks to stay well within small-model context limits
     lines = raw_transcript.splitlines()
     chunks: list[str] = []
     current: list[str] = []

@@ -51,7 +51,7 @@ def test_assemble_segments_with_offsets():
 
 @pytest.mark.asyncio
 async def test_llm_fallbacks_without_api_key(tmp_path: Path):
-    settings = Settings(data_dir=tmp_path, llm_api_key="")
+    settings = Settings(_env_file=None, data_dir=tmp_path, llm_api_key="", llm_fallback_api_key="")
     raw = "[00:01]  Important   announcement:   exam on Monday.\n[00:10] Action item: send slides."
     cleaned = await cleanup_transcript(settings, raw)
     assert "[00:01] Important announcement: exam on Monday." in cleaned
