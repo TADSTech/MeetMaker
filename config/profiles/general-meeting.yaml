@@ -1,0 +1,14 @@
+profile: general-meeting
+description: "Default passive recording and structured post-meeting summary."
+mode: record
+triggers:
+  - phrase: "deadline"
+    variations: ["due date", "submit by"]
+    severity: high
+    notification: true
+  - phrase: "follow up"
+    severity: medium
+    notification: false
+exit_conditions:
+  - event: meeting_ended
+    action: leave

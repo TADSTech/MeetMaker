@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <meta name="theme-color" content="#0b1020" />
+  <title>MeetMaker</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot" id="healthDot"></span>
+        <div>
+          <h1>MeetMaker</h1>
+          <p class="subtitle">Capture first. Understand later.</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="rulesBtn" type="button" title="Rules">Rules</button>
+        <button class="icon-btn" id="settingsBtn" type="button" title="Settings">Settings</button>
+      </div>
+    </header>
+
+    <main id="dashboardView">
+      <section class="card">
+        <h2 class="section-label">NEW MEETING</h2>
+        <form id="newMeetingForm">
+          <label class="field">
+            <span>Meeting URL</span>
+            <input
+              type="url"
+              id="meetingUrl"
+              placeholder="https://meet.google.com/abc-defg-hij"
+              required
+            />
+          </label>
+
+          <label class="field">
+            <span>Title (optional)</span>
+            <input
+              type="text"
+              id="meetingTitle"
+              placeholder="e.g., Entrepreneurship Seminar"
+            />
+          </label>
+
+          <div class="field">
+            <span>Processing mode</span>
+            <div class="mode-grid">
+              <button type="button" class="mode-btn active" data-mode="record">
+                <strong>Record &amp; Process</strong>
+                <small>Default</small>
+              </button>
+              <button type="button" class="mode-btn" data-mode="live">
+                <strong>Live Attention</strong>
+                <small>Optional</small>
+              </button>
+            </div>
+          </div>
+
+          <label class="field">
+            <span>PROFILE</span>
+            <select id="meetingProfile">
+              <option value="general-meeting">General Meeting</option>
+              <option value="online-class">Online Class</option>
+              <option value="seminar">Seminar</option>
+            </select>
+          </label>
+
+          <button type="submit" class="primary-btn">Start Meeting</button>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="section-header">
+          <h2 class="section-label">RECENT MEETINGS</h2>
+          <button class="text-btn" id="refreshBtn" type="button">Refresh</button>
+        </div>
+        <div id="meetingsList" class="meetings-list">
+          <p class="empty-state">No meetings yet.</p>
+        </div>
+      </section>
+    </main>
+
+    <main id="detailView" class="hidden">
+      <button class="text-btn back-btn" id="backToDashBtn" type="button">&larr; Back</button>
+      <section class="card" id="detailCard"></section>
+    </main>
+
+    <main id="rulesView" class="hidden">
+      <button class="text-btn back-btn" id="backFromRulesBtn" type="button">&larr; Back</button>
+      <section class="card">
+        <h2 class="section-label">PROFILE RULES (YAML)</h2>
+        <label class="field">
+          <span>Select Profile</span>
+          <select id="rulesProfileSelect"></select>
+        </label>
+        <label class="field">
+          <span>YAML Configuration</span>
+          <textarea id="rulesYamlEditor" rows="14" spellcheck="false"></textarea>
+        </label>
+        <button class="primary-btn" id="saveRulesBtn" type="button">Save Profile</button>
+      </section>
+    </main>
+  </div>
+
+  <!-- Custom Modal Dialog (replaces native alert/confirm/prompt) -->
+  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3 id="modalTitle">Notice</h3>
+      <p id="modalMessage"></p>
+      <div id="modalInputWrap" class="hidden">
+        <input type="password" id="modalInput" placeholder="Enter API key (leave empty if none)" />
+      </div>
+      <div class="modal-actions">
+        <button id="modalCancelBtn" class="secondary-btn" type="button">Cancel</button>
+        <button id="modalConfirmBtn" class="primary-btn" type="button">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

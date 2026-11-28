@@ -1,0 +1,13 @@
+profile: seminar
+description: "Seminars and talks with key announcement extraction."
+mode: record
+triggers:
+  - phrase: "announcement"
+    severity: high
+    notification: true
+  - phrase: "key takeaway"
+    severity: medium
+    notification: false
+exit_conditions:
+  - event: meeting_ended
+    action: leave

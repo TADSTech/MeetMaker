@@ -1,0 +1,17 @@
+default_mode: record
+default_profile: general-meeting
+single_meeting_limit: 1
+
+notifications:
+  notify_on_join_failed: true
+  notify_on_recording_failed: true
+  notify_on_completed: true
+  include_context_chars: 160
+
+global_triggers:
+  - phrase: "everyone please"
+    severity: medium
+    notification: false
+  - phrase: "action item"
+    severity: medium
+    notification: false

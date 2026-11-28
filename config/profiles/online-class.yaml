@@ -1,0 +1,26 @@
+profile: online-class
+description: "Lectures and classes with critical alerts for tests, CAs, and deadlines."
+mode: record
+identity:
+  attendance_name: "${USER_NAME}"
+  matric_number: "${MATRIC_NUMBER}"
+triggers:
+  - phrase: "test"
+    variations: ["pop quiz", "quiz"]
+    severity: critical
+    notification: true
+  - phrase: "continuous assessment"
+    variations: ["CA", "c.a."]
+    severity: high
+    notification: true
+  - phrase: "assignment deadline"
+    variations: ["assignment due", "submission deadline"]
+    severity: high
+    notification: true
+  - phrase: "attendance"
+    variations: ["roll call"]
+    severity: high
+    notification: true
+exit_conditions:
+  - event: meeting_ended
+    action: leave

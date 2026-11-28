@@ -1,0 +1,151 @@
+"""Google Meet Playwright automation provider."""
+
+import logging
+from pathlib import Path
+
+from app.providers.base import MeetingProvider, ProviderStatus
+
+logger = logging.getLogger(__name__)
+
+
+class GoogleMeetProvider(MeetingProvider):
+    """Joins Google Meet using a persistent authenticated Chromium profile."""
+
+    def __init__(self, profile_dir: Path, headless: bool = True) -> None:
+        self.profile_dir = profile_dir
+        self.headless = headless
+        self._playwright = None
+        self._context = None
+        self._page = None
+        self.last_error: str | None = None
+
+    async def _ensure_browser(self) -> None:
+        if self._context is not None:
+            return
+        from playwright.async_api import async_playwright
+
+        self.profile_dir.mkdir(parents=True, exist_ok=True)
+        self._playwright = await async_playwright().start()
+        self._context = await self._playwright.chromium.launch_persistent_context(
+            user_data_dir=str(self.profile_dir),
+            headless=self.headless,
+            args=[
+                "--use-fake-ui-for-media-stream",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--autoplay-policy=no-user-gesture-required",
+            ],
+            permissions=["microphone", "camera"],
+        )
+        self._page = self._context.pages[0] if self._context.pages else await self._context.new_page()
+
+    async def authenticate(self) -> bool:
+        """Check whether the persistent profile is signed into Google."""
+        await self._ensure_browser()
+        assert self._page is not None
+        await self._page.goto("https://meet.google.com/", wait_until="domcontentloaded", timeout=30000)
+        url = self._page.url.lower()
+        if "accounts.google.com" in url:
+            self.last_error = "Google account not signed in. Please authenticate the browser profile."
+            return False
+        return True
+
+    async def join(self, meeting_url: str) -> ProviderStatus:
+        """Navigate to Google Meet, mute mic/cam, and click Join / Ask to join."""
+        await self._ensure_browser()
+        assert self._page is not None
+
+        try:
+            await self._page.goto(meeting_url, wait_until="domcontentloaded", timeout=45000)
+            await self._page.wait_for_timeout(3000)
+
+            if "accounts.google.com" in self._page.url.lower():
+                self.last_error = "Authentication required (redirected to Google Sign-In)."
+                return ProviderStatus.FAILED
+
+            # Mute microphone and turn off camera using keyboard shortcuts (Ctrl+D / Ctrl+E)
+            await self._page.keyboard.press("Control+d")
+            await self._page.keyboard.press("Control+e")
+            await self._page.wait_for_timeout(500)
+
+            # Click "Join now" or "Ask to join"
+            join_selectors = [
+                'button:has-text("Join now")',
+                'button:has-text("Ask to join")',
+                'button:has-text("Switch here")',
+            ]
+            clicked = False
+            for selector in join_selectors:
+                locator = self._page.locator(selector).first
+                if await locator.count() > 0 and await locator.is_visible():
+                    await locator.click()
+                    clicked = True
+                    break
+
+            if not clicked:
+                self.last_error = "Could not find Join button on Google Meet page."
+                return ProviderStatus.FAILED
+
+            await self._page.wait_for_timeout(2000)
+            return await self.get_status()
+        except Exception as exc:
+            logger.exception("Google Meet join error: %s", exc)
+            self.last_error = str(exc)
+            return ProviderStatus.FAILED
+
+    async def get_status(self) -> ProviderStatus:
+        """Inspect page DOM to determine waiting room, in-meeting, or ended state."""
+        if self._page is None or self._page.is_closed():
+            return ProviderStatus.ENDED
+
+        try:
+            body_text = (await self._page.locator("body").inner_text(timeout=3000)).lower()
+        except Exception:
+            return ProviderStatus.ENDED
+
+        ended_phrases = (
+            "you left the meeting",
+            "the call ended",
+            "you've been removed from the meeting",
+            "return to home screen",
+        )
+        if any(phrase in body_text for phrase in ended_phrases):
+            return ProviderStatus.ENDED
+
+        waiting_phrases = ("asking to be let in", "you'll join the call when someone lets you in")
+        if any(phrase in body_text for phrase in waiting_phrases):
+            return ProviderStatus.WAITING_ROOM
+
+        leave_btn = self._page.locator('button[aria-label*="Leave call" i]').first
+        if await leave_btn.count() > 0:
+            return ProviderStatus.IN_MEETING
+
+        return ProviderStatus.CONNECTING
+
+    async def leave(self) -> None:
+        """Click the Leave call button if still in the meeting."""
+        if self._page is None or self._page.is_closed():
+            return
+        try:
+            leave_btn = self._page.locator('button[aria-label*="Leave call" i]').first
+            if await leave_btn.count() > 0:
+                await leave_btn.click()
+                await self._page.wait_for_timeout(1000)
+        except Exception as exc:
+            logger.debug("Ignoring leave error: %s", exc)
+
+    async def close(self) -> None:
+        """Gracefully shut down Chromium context and Playwright."""
+        if self._context is not None:
+            try:
+                await self._context.close()
+            except Exception:
+                pass
+            self._context = None
+            self._page = None
+        if self._playwright is not None:
+            try:
+                await self._playwright.stop()
+            except Exception:
+                pass
+            self._playwright = None

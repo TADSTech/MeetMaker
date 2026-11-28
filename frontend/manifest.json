@@ -1,0 +1,10 @@
+{
+  "name": "MeetMaker",
+  "short_name": "MeetMaker",
+  "description": "Record-first meeting agent with deferred intelligence",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#0b1020",
+  "icons": []
+}
