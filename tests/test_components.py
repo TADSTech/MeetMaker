@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
+from app.api.deps import reset_auth_rate_limiter
 from app.audio.capture import build_pulse_capture_command
 from app.config import Settings, get_settings
 from app.core.session_manager import SessionManager
@@ -97,7 +98,9 @@ async def test_ntfy_client_disabled_and_enabled(monkeypatch, tmp_path: Path):
 
 
 def test_api_key_authentication_and_rules_endpoints(tmp_path: Path):
+    reset_auth_rate_limiter()
     settings = Settings(
+        _env_file=None,
         data_dir=tmp_path,
         database_url=f"sqlite:///{(tmp_path / 'auth.db').as_posix()}",
         config_dir=Path("config"),
@@ -127,5 +130,11 @@ def test_api_key_authentication_and_rules_endpoints(tmp_path: Path):
             profiles = client.get("/api/rules/profiles", headers={"Authorization": "Bearer secret-token"})
             assert profiles.status_code == 200
             assert len(profiles.json()) >= 3
+
+            # Verify brute-force rate limiter triggers 429 after 5 failed attempts
+            for _ in range(5):
+                client.get("/api/meetings", headers={"X-API-Key": "bad"})
+            assert client.get("/api/meetings", headers={"X-API-Key": "bad"}).status_code == 429
     finally:
+        reset_auth_rate_limiter()
         app.dependency_overrides.clear()

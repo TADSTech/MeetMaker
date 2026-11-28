@@ -1,16 +1,14 @@
-"""MeetMaker FastAPI application entrypoint."""
+"""MeetMaker FastAPI application entrypoint with security headers and CORS."""
 
 from contextlib import asynccontextmanager
 from pathlib import Path
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import func, select
 
 from app.api import meetings, recordings, rules, transcripts
 from app.config import configure_logging, get_settings
 from app.core.session_manager import SessionManager
-from app.core.state_machine import ACTIVE_MEETING_STATUSES
-from app.database.models import MeetingSession
 from app.database.session import SessionLocal, init_db
 from app.workers.processor import ProcessingWorker
 
@@ -41,6 +39,28 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+_settings = get_settings()
+_allowed_origins = [o.strip() for o in _settings.cors_origins.split(",") if o.strip()]
+if _allowed_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_allowed_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-API-Key", "Authorization"],
+    )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    return response
+
+
 app.include_router(meetings.router)
 app.include_router(recordings.router)
 app.include_router(transcripts.router)
@@ -49,14 +69,8 @@ app.include_router(rules.router)
 
 @app.get("/health", tags=["system"])
 def health_check():
-    """Return service health and active meeting count."""
-    with SessionLocal() as db:
-        active_meetings = db.scalar(
-            select(func.count(MeetingSession.id)).where(
-                MeetingSession.status.in_(ACTIVE_MEETING_STATUSES)
-            )
-        ) or 0
-    return {"status": "ok", "active_meetings": active_meetings}
+    """Minimal liveness probe without exposing internal session counts."""
+    return {"status": "ok"}
 
 
 frontend_dir = Path(__file__).resolve().parent.parent / "frontend"

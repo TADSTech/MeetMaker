@@ -2,6 +2,10 @@ let selectedMode = "record";
 let activeFilter = "all";
 let currentSessionId = null;
 let cachedMeetings = [];
+let unlockedApiKey = null;
+
+const ENC_STORAGE_KEY = "meetmaker_enc_key";
+localStorage.removeItem("meetmaker_api_key");
 
 const IS_DEMO_MODE =
   new URLSearchParams(window.location.search).get("demo") === "1" ||
@@ -56,8 +60,70 @@ const DEMO_REPORTS = {
   "demo-2": { summary: null, transcript: null },
 };
 
+function toBase64(bytes) {
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)));
+}
+
+function fromBase64(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+async function deriveAesKey(pin, salt) {
+  const enc = new TextEncoder();
+  const keyMaterial = await window.crypto.subtle.importKey(
+    "raw",
+    enc.encode(pin),
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+  return window.crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+async function encryptAndStoreApiKey(apiKey, pin) {
+  if (!window.crypto?.subtle) {
+    throw new Error("Web Crypto requires HTTPS or localhost to encrypt keys on-device.");
+  }
+  const salt = window.crypto.getRandomValues(new Uint8Array(16));
+  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const aesKey = await deriveAesKey(pin, salt);
+  const cipher = await window.crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    aesKey,
+    new TextEncoder().encode(apiKey)
+  );
+  localStorage.setItem(
+    ENC_STORAGE_KEY,
+    JSON.stringify({ salt: toBase64(salt), iv: toBase64(iv), ct: toBase64(cipher) })
+  );
+  unlockedApiKey = apiKey;
+}
+
+async function decryptStoredApiKey(pin) {
+  const raw = localStorage.getItem(ENC_STORAGE_KEY);
+  if (!raw) return null;
+  const { salt, iv, ct } = JSON.parse(raw);
+  const aesKey = await deriveAesKey(pin, fromBase64(salt));
+  const plainBuf = await window.crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: fromBase64(iv) },
+    aesKey,
+    fromBase64(ct)
+  );
+  unlockedApiKey = new TextDecoder().decode(plainBuf);
+  return unlockedApiKey;
+}
+
 function getApiKey() {
-  return localStorage.getItem("meetmaker_api_key") || "";
+  return unlockedApiKey || "";
 }
 
 async function apiFetch(path, options = {}) {
@@ -136,13 +202,24 @@ function showToast(message) {
   setTimeout(() => toast.classList.add("hidden"), 3000);
 }
 
-function openModal({ title, message, showInput = false, initialValue = "", confirmText = "Confirm" }) {
+function openModal({
+  title,
+  message,
+  showInput = false,
+  showKeyField = true,
+  showPinField = false,
+  initialValue = "",
+  confirmText = "Confirm",
+  secondaryText = "",
+}) {
   return new Promise((resolve) => {
     const dialog = document.getElementById("modalDialog");
     const titleEl = document.getElementById("modalTitle");
     const msgEl = document.getElementById("modalMessage");
     const inputWrap = document.getElementById("modalInputWrap");
     const inputEl = document.getElementById("modalInput");
+    const pinEl = document.getElementById("modalPinInput");
+    const secondaryBtn = document.getElementById("modalSecondaryBtn");
     const cancelBtn = document.getElementById("modalCancelBtn");
     const confirmBtn = document.getElementById("modalConfirmBtn");
 
@@ -152,12 +229,23 @@ function openModal({ title, message, showInput = false, initialValue = "", confi
 
     if (showInput) {
       inputWrap.classList.remove("hidden");
+      inputEl.classList.toggle("hidden", !showKeyField);
+      pinEl.classList.toggle("hidden", !showPinField);
       inputEl.value = initialValue;
+      pinEl.value = "";
     } else {
       inputWrap.classList.add("hidden");
     }
 
+    if (secondaryText) {
+      secondaryBtn.textContent = secondaryText;
+      secondaryBtn.classList.remove("hidden");
+    } else {
+      secondaryBtn.classList.add("hidden");
+    }
+
     const cleanup = (result) => {
+      secondaryBtn.onclick = null;
       cancelBtn.onclick = null;
       confirmBtn.onclick = null;
       dialog.oncancel = null;
@@ -165,8 +253,10 @@ function openModal({ title, message, showInput = false, initialValue = "", confi
       resolve(result);
     };
 
+    secondaryBtn.onclick = () => cleanup({ action: "secondary" });
     cancelBtn.onclick = () => cleanup(null);
-    confirmBtn.onclick = () => cleanup(showInput ? inputEl.value : true);
+    confirmBtn.onclick = () =>
+      cleanup(showInput ? { action: "confirm", key: inputEl.value, pin: pinEl.value } : true);
     dialog.oncancel = () => cleanup(null);
     dialog.showModal();
   });
@@ -470,17 +560,76 @@ document.getElementById("backToDashBtn").addEventListener("click", () => {
 });
 
 document.getElementById("settingsBtn").addEventListener("click", async () => {
-  const val = await openModal({
-    title: "API Settings",
-    message: "Set MeetMaker API key if authentication is enabled on the server.",
+  const hasEncrypted = Boolean(localStorage.getItem(ENC_STORAGE_KEY));
+
+  if (hasEncrypted && !unlockedApiKey) {
+    const res = await openModal({
+      title: "Unlock API Key",
+      message: "Enter your Device PIN to decrypt the stored MeetMaker API key.",
+      showInput: true,
+      showKeyField: false,
+      showPinField: true,
+      confirmText: "Unlock",
+      secondaryText: "Forget Key",
+    });
+    if (!res) return;
+    if (res.action === "secondary") {
+      localStorage.removeItem(ENC_STORAGE_KEY);
+      unlockedApiKey = null;
+      showToast("Stored key removed");
+      return;
+    }
+    try {
+      await decryptStoredApiKey(res.pin);
+      showToast("Unlocked for this session");
+      loadProfiles();
+      loadMeetings();
+    } catch (_) {
+      await openModal({ title: "Unlock Failed", message: "Incorrect Device PIN.", confirmText: "OK" });
+    }
+    return;
+  }
+
+  const res = await openModal({
+    title: "API Key & Encryption",
+    message: "Enter your MeetMaker API key and a Device PIN. The key is encrypted with AES-GCM (PBKDF2) before saving.",
     showInput: true,
-    initialValue: getApiKey(),
-    confirmText: "Save",
+    showKeyField: true,
+    showPinField: true,
+    initialValue: unlockedApiKey || "",
+    confirmText: "Encrypt & Save",
+    secondaryText: hasEncrypted || unlockedApiKey ? "Lock / Clear" : "",
   });
-  if (val !== null) {
-    localStorage.setItem("meetmaker_api_key", val.trim());
-    showToast("Settings saved");
+  if (!res) return;
+  if (res.action === "secondary") {
+    localStorage.removeItem(ENC_STORAGE_KEY);
+    unlockedApiKey = null;
+    showToast("Session locked");
+    return;
+  }
+  const key = (res.key || "").trim();
+  const pin = (res.pin || "").trim();
+  if (!key) {
+    unlockedApiKey = null;
+    localStorage.removeItem(ENC_STORAGE_KEY);
+    showToast("Key cleared");
+    return;
+  }
+  if (!pin) {
+    unlockedApiKey = key;
+    showToast("Unlocked in memory only");
+    loadProfiles();
     loadMeetings();
+    return;
+  }
+  try {
+    await encryptAndStoreApiKey(key, pin);
+    showToast("Encrypted key saved");
+    loadProfiles();
+    loadMeetings();
+  } catch (err) {
+    unlockedApiKey = key;
+    await openModal({ title: "In-Memory Only", message: err.message, confirmText: "OK" });
   }
 });
 

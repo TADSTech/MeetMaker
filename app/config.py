@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     port: int = 8000
 
     api_key: str = ""
+    vps_ip: str = ""
+    cors_origins: str = ""
     max_concurrent_meetings: int = 1
 
     # Audio capture

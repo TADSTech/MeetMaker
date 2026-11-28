@@ -172,9 +172,11 @@
     <h3 id="modalTitle">Notice</h3>
     <p id="modalMessage"></p>
     <div id="modalInputWrap" class="hidden">
-      <input type="password" id="modalInput" placeholder="Enter API key (leave empty if none)" />
+      <input type="password" id="modalInput" placeholder="Enter API key" autocomplete="off" />
+      <input type="password" id="modalPinInput" placeholder="Device PIN to encrypt on-device" autocomplete="off" style="margin-top:8px;" />
     </div>
     <div class="modal-actions">
+      <button id="modalSecondaryBtn" class="danger-btn hidden" type="button">Forget</button>
       <button id="modalCancelBtn" class="secondary-btn" type="button">Cancel</button>
       <button id="modalConfirmBtn" class="primary-btn" type="button">OK</button>
     </div>

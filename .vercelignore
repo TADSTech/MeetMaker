@@ -1,0 +1,12 @@
+.venv
+app
+tests
+config
+data
+.env
+.env.example
+Dockerfile
+docker-compose.yml
+docker-entrypoint.sh
+requirements.txt
+SECURITY.md
