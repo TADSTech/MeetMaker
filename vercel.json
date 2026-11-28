@@ -5,11 +5,11 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "http://34.222.65.137:8000/api/$1"
+      "destination": "https://8000-agq7qfpfrk5jkcr3b4df3dzyre.instabox.tech/api/$1"
     },
     {
       "source": "/health",
-      "destination": "http://34.222.65.137:8000/health"
+      "destination": "https://8000-agq7qfpfrk5jkcr3b4df3dzyre.instabox.tech/health"
     }
   ]
 }
