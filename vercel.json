@@ -1,4 +1,7 @@
 {
+  "framework": null,
+  "buildCommand": "",
+  "outputDirectory": "frontend",
   "rewrites": [
     {
       "source": "/api/(.*)",
@@ -7,10 +10,6 @@
     {
       "source": "/health",
       "destination": "http://34.222.65.137:8000/health"
-    },
-    {
-      "source": "/(.*)",
-      "destination": "/frontend/$1"
     }
   ]
 }
