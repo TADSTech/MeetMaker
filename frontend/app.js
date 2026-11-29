@@ -5,6 +5,8 @@ let cachedMeetings = [];
 let unlockedApiKey = null;
 
 const ENC_STORAGE_KEY = "meetmaker_enc_key";
+const BIO_ENC_KEY = "meetmaker_bio_enc";
+const BIO_CRED_KEY = "meetmaker_webauthn_id";
 localStorage.removeItem("meetmaker_api_key");
 
 const IS_DEMO_MODE =
@@ -126,6 +128,122 @@ function getApiKey() {
   return unlockedApiKey || "";
 }
 
+function openKeyDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open("meetmaker_vault", 1);
+    req.onupgradeneeded = () => {
+      req.result.createObjectStore("keys");
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbSet(key, value) {
+  const db = await openKeyDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("keys", "readwrite");
+    tx.objectStore("keys").put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function idbGet(key) {
+  const db = await openKeyDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("keys", "readonly");
+    const req = tx.objectStore("keys").get(key);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbClear() {
+  try {
+    const db = await openKeyDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction("keys", "readwrite");
+      tx.objectStore("keys").clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch (_) {}
+}
+
+function isBiometricsSupported() {
+  return Boolean(window.PublicKeyCredential && window.crypto?.subtle && window.indexedDB);
+}
+
+async function enrollBiometrics(apiKey) {
+  if (!isBiometricsSupported()) {
+    throw new Error("Biometrics (WebAuthn) requires HTTPS and a supported device.");
+  }
+  const challenge = window.crypto.getRandomValues(new Uint8Array(32));
+  const userId = window.crypto.getRandomValues(new Uint8Array(16));
+  const cred = await navigator.credentials.create({
+    publicKey: {
+      challenge,
+      rp: { name: "MeetMaker", id: window.location.hostname },
+      user: { id: userId, name: "meetmaker-owner", displayName: "MeetMaker Owner" },
+      pubKeyCredParams: [
+        { type: "public-key", alg: -7 },
+        { type: "public-key", alg: -257 },
+      ],
+      authenticatorSelection: {
+        authenticatorAttachment: "platform",
+        userVerification: "required",
+      },
+      timeout: 60000,
+    },
+  });
+  if (!cred) throw new Error("Biometric enrollment cancelled.");
+
+  // Store a non-extractable AES-GCM CryptoKey in IndexedDB
+  const wrapKey = await window.crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const ct = await window.crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    wrapKey,
+    new TextEncoder().encode(apiKey)
+  );
+  await idbSet("bio_wrap_key", wrapKey);
+  localStorage.setItem(BIO_CRED_KEY, toBase64(cred.rawId));
+  localStorage.setItem(BIO_ENC_KEY, JSON.stringify({ iv: toBase64(iv), ct: toBase64(ct) }));
+}
+
+async function unlockWithBiometrics() {
+  const credIdB64 = localStorage.getItem(BIO_CRED_KEY);
+  const encRaw = localStorage.getItem(BIO_ENC_KEY);
+  if (!credIdB64 || !encRaw) throw new Error("Biometrics not enrolled.");
+  const wrapKey = await idbGet("bio_wrap_key");
+  if (!wrapKey) throw new Error("Device key missing; unlock with PIN.");
+
+  const challenge = window.crypto.getRandomValues(new Uint8Array(32));
+  const assertion = await navigator.credentials.get({
+    publicKey: {
+      challenge,
+      allowCredentials: [{ id: fromBase64(credIdB64), type: "public-key" }],
+      userVerification: "required",
+      timeout: 60000,
+    },
+  });
+  if (!assertion) throw new Error("Biometric verification failed.");
+
+  const { iv, ct } = JSON.parse(encRaw);
+  const plainBuf = await window.crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: fromBase64(iv) },
+    wrapKey,
+    fromBase64(ct)
+  );
+  unlockedApiKey = new TextDecoder().decode(plainBuf);
+  return unlockedApiKey;
+}
+
 async function apiFetch(path, options = {}) {
   if (IS_DEMO_MODE) {
     return handleDemoFetch(path, options);
@@ -208,7 +326,8 @@ function openModal({
   showInput = false,
   showKeyField = true,
   showPinField = false,
-  initialValue = "",
+  showBioOpt = false,
+  showBioUnlock = false,
   confirmText = "Confirm",
   secondaryText = "",
 }) {
@@ -219,6 +338,9 @@ function openModal({
     const inputWrap = document.getElementById("modalInputWrap");
     const inputEl = document.getElementById("modalInput");
     const pinEl = document.getElementById("modalPinInput");
+    const bioOptWrap = document.getElementById("modalBioOptWrap");
+    const bioOptEl = document.getElementById("modalBioOpt");
+    const bioBtn = document.getElementById("modalBiometricBtn");
     const secondaryBtn = document.getElementById("modalSecondaryBtn");
     const cancelBtn = document.getElementById("modalCancelBtn");
     const confirmBtn = document.getElementById("modalConfirmBtn");
@@ -231,12 +353,16 @@ function openModal({
       inputWrap.classList.remove("hidden");
       inputEl.classList.toggle("hidden", !showKeyField);
       pinEl.classList.toggle("hidden", !showPinField);
-      inputEl.value = initialValue;
+      bioOptWrap.classList.toggle("hidden", !showBioOpt);
+      // Never pre-fill or expose stored/unlocked API keys in the DOM
+      inputEl.value = "";
       pinEl.value = "";
+      bioOptEl.checked = Boolean(showBioOpt && isBiometricsSupported());
     } else {
       inputWrap.classList.add("hidden");
     }
 
+    bioBtn.classList.toggle("hidden", !showBioUnlock);
     if (secondaryText) {
       secondaryBtn.textContent = secondaryText;
       secondaryBtn.classList.remove("hidden");
@@ -245,6 +371,7 @@ function openModal({
     }
 
     const cleanup = (result) => {
+      bioBtn.onclick = null;
       secondaryBtn.onclick = null;
       cancelBtn.onclick = null;
       confirmBtn.onclick = null;
@@ -253,10 +380,15 @@ function openModal({
       resolve(result);
     };
 
+    bioBtn.onclick = () => cleanup({ action: "biometric" });
     secondaryBtn.onclick = () => cleanup({ action: "secondary" });
     cancelBtn.onclick = () => cleanup(null);
     confirmBtn.onclick = () =>
-      cleanup(showInput ? { action: "confirm", key: inputEl.value, pin: pinEl.value } : true);
+      cleanup(
+        showInput
+          ? { action: "confirm", key: inputEl.value, pin: pinEl.value, useBio: bioOptEl.checked }
+          : true
+      );
     dialog.oncancel = () => cleanup(null);
     dialog.showModal();
   });
@@ -591,76 +723,105 @@ document.getElementById("backToDashBtn").addEventListener("click", () => {
 });
 
 document.getElementById("settingsBtn").addEventListener("click", async () => {
-  const hasEncrypted = Boolean(localStorage.getItem(ENC_STORAGE_KEY));
+  const hasPinEnc = Boolean(localStorage.getItem(ENC_STORAGE_KEY));
+  const hasBioEnc = Boolean(localStorage.getItem(BIO_CRED_KEY) && localStorage.getItem(BIO_ENC_KEY));
 
-  if (hasEncrypted && !unlockedApiKey) {
+  if ((hasPinEnc || hasBioEnc) && !unlockedApiKey) {
     const res = await openModal({
-      title: "Unlock API Key",
-      message: "Enter your Device PIN to decrypt the stored MeetMaker API key.",
-      showInput: true,
+      title: "Unlock MeetMaker",
+      message: hasBioEnc
+        ? "Verify with Biometrics or enter your Device PIN to unlock."
+        : "Enter your Device PIN to decrypt your stored API key.",
+      showInput: hasPinEnc,
       showKeyField: false,
-      showPinField: true,
-      confirmText: "Unlock",
-      secondaryText: "Forget Key",
+      showPinField: hasPinEnc,
+      showBioUnlock: hasBioEnc && isBiometricsSupported(),
+      confirmText: hasPinEnc ? "Unlock with PIN" : "Close",
+      secondaryText: "Forget Keys",
     });
     if (!res) return;
     if (res.action === "secondary") {
       localStorage.removeItem(ENC_STORAGE_KEY);
+      localStorage.removeItem(BIO_CRED_KEY);
+      localStorage.removeItem(BIO_ENC_KEY);
+      await idbClear();
       unlockedApiKey = null;
-      showToast("Stored key removed");
+      showToast("Stored keys removed");
+      renderLockedState();
       return;
     }
-    try {
-      await decryptStoredApiKey(res.pin);
-      showToast("Unlocked for this session");
-      loadProfiles();
-      loadMeetings();
-    } catch (_) {
-      await openModal({ title: "Unlock Failed", message: "Incorrect Device PIN.", confirmText: "OK" });
+    if (res.action === "biometric") {
+      try {
+        await unlockWithBiometrics();
+        showToast("Unlocked with biometrics");
+        loadProfiles();
+        loadMeetings();
+      } catch (err) {
+        await openModal({ title: "Biometric Unlock Failed", message: err.message, confirmText: "OK" });
+      }
+      return;
+    }
+    if (hasPinEnc) {
+      try {
+        await decryptStoredApiKey(res.pin);
+        showToast("Unlocked for this session");
+        loadProfiles();
+        loadMeetings();
+      } catch (_) {
+        await openModal({ title: "Unlock Failed", message: "Incorrect Device PIN.", confirmText: "OK" });
+      }
     }
     return;
   }
 
   const res = await openModal({
-    title: "API Key & Encryption",
-    message: "Enter your MeetMaker API key and a Device PIN. The key is encrypted with AES-GCM (PBKDF2) before saving.",
+    title: unlockedApiKey ? "Authenticated (Key Hidden)" : "API Key & Biometric Setup",
+    message: unlockedApiKey
+      ? "Your session is authenticated. Enter a new API key to replace it, or lock the session."
+      : "Enter your MeetMaker API key and Device PIN (AES-GCM encrypted on-device).",
     showInput: true,
     showKeyField: true,
     showPinField: true,
-    initialValue: unlockedApiKey || "",
+    showBioOpt: isBiometricsSupported(),
     confirmText: "Encrypt & Save",
-    secondaryText: hasEncrypted || unlockedApiKey ? "Lock / Clear" : "",
+    secondaryText: hasPinEnc || hasBioEnc || unlockedApiKey ? "Lock / Clear" : "",
   });
   if (!res) return;
   if (res.action === "secondary") {
     localStorage.removeItem(ENC_STORAGE_KEY);
+    localStorage.removeItem(BIO_CRED_KEY);
+    localStorage.removeItem(BIO_ENC_KEY);
+    await idbClear();
     unlockedApiKey = null;
     showToast("Session locked");
+    renderLockedState();
     return;
   }
   const key = (res.key || "").trim();
   const pin = (res.pin || "").trim();
   if (!key) {
-    unlockedApiKey = null;
-    localStorage.removeItem(ENC_STORAGE_KEY);
-    showToast("Key cleared");
-    return;
-  }
-  if (!pin) {
-    unlockedApiKey = key;
-    showToast("Unlocked in memory only");
-    loadProfiles();
-    loadMeetings();
+    showToast("No key entered");
     return;
   }
   try {
-    await encryptAndStoreApiKey(key, pin);
-    showToast("Encrypted key saved");
+    if (pin) {
+      await encryptAndStoreApiKey(key, pin);
+    } else {
+      unlockedApiKey = key;
+    }
+    if (res.useBio) {
+      await enrollBiometrics(key);
+      showToast("Saved with Biometrics");
+    } else {
+      showToast(pin ? "Encrypted key saved" : "Unlocked in memory only");
+    }
     loadProfiles();
     loadMeetings();
   } catch (err) {
     unlockedApiKey = key;
-    await openModal({ title: "In-Memory Only", message: err.message, confirmText: "OK" });
+    await openModal({ title: "Setup Notice", message: err.message, confirmText: "OK" });
+    loadProfiles();
+    loadMeetings();
   }
 });
 

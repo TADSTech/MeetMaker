@@ -598,9 +598,27 @@ dialog.modal-card h3 {
 
 .modal-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-xs);
   margin-top: var(--space-md);
+}
+
+.bio-opt {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  margin-top: var(--space-sm);
+  font-size: var(--text-meta);
+  color: var(--color-muted);
+  cursor: pointer;
+}
+
+.bio-opt input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  accent-color: var(--color-pine);
 }
 
 .modal-actions .primary-btn {
