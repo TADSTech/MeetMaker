@@ -85,7 +85,7 @@ def _to_response(session: MeetingSession, include_events: bool = False) -> Meeti
 
 
 @router.post("", response_model=MeetingResponse, status_code=status.HTTP_201_CREATED)
-def create_meeting(
+async def create_meeting(
     payload: CreateMeetingRequest,
     db: Session = Depends(get_db),
     manager: SessionManager = Depends(get_session_manager),
