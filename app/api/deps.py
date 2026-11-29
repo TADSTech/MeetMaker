@@ -58,18 +58,26 @@ def verify_api_key(
             )
         return
 
-    client_ip = request.client.host if request.client else "unknown"
+    forwarded_for = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    client_ip = forwarded_for or (request.client.host if request.client else "unknown")
+
+    token = x_api_key or ""
+    if not token and authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing API key",
+        )
+
     if _auth_limiter.is_blocked(client_ip):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed authentication attempts. Try again in 60 seconds.",
         )
 
-    token = x_api_key or ""
-    if not token and authorization and authorization.lower().startswith("bearer "):
-        token = authorization[7:].strip()
-
-    if not token or not hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8")):
+    if not hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8")):
         _auth_limiter.record_failure(client_ip)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

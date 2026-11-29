@@ -305,7 +305,29 @@ async function checkHealth() {
   } catch (_) {}
 }
 
+function needsUnlock() {
+  return !IS_DEMO_MODE && !getApiKey();
+}
+
+function renderLockedState() {
+  const listEl = document.getElementById("meetingsList");
+  const hasEnc = Boolean(localStorage.getItem(ENC_STORAGE_KEY));
+  listEl.innerHTML = `
+    <div class="card" style="text-align:center;">
+      <p class="muted-copy" style="margin-bottom:14px;">
+        ${hasEnc ? "Session locked. Enter your Device PIN to unlock." : "API key required to connect to your MeetMaker server."}
+      </p>
+      <button type="button" class="primary-btn" id="inlineUnlockBtn" style="width:auto;">
+        ${hasEnc ? "Unlock with PIN" : "Enter API Key"}
+      </button>
+    </div>
+  `;
+  const btn = document.getElementById("inlineUnlockBtn");
+  if (btn) btn.onclick = () => document.getElementById("settingsBtn").click();
+}
+
 async function loadProfiles() {
+  if (needsUnlock()) return;
   try {
     const profiles = await apiFetch("/api/rules/profiles");
     const select = document.getElementById("meetingProfile");
@@ -374,11 +396,20 @@ function renderMeetingsList() {
 }
 
 async function loadMeetings() {
+  if (needsUnlock()) {
+    renderLockedState();
+    return;
+  }
   const listEl = document.getElementById("meetingsList");
   try {
     cachedMeetings = await apiFetch("/api/meetings");
     renderMeetingsList();
   } catch (err) {
+    if (err.message.includes("401") || err.message.includes("Invalid or missing API key")) {
+      unlockedApiKey = null;
+      renderLockedState();
+      return;
+    }
     listEl.innerHTML = `<p class="empty-state">${escapeHtml(err.message)}</p>`;
   }
 }
@@ -659,4 +690,6 @@ if ("serviceWorker" in navigator) {
 checkHealth();
 loadProfiles();
 loadMeetings();
-setInterval(loadMeetings, 10000);
+setInterval(() => {
+  if (!needsUnlock()) loadMeetings();
+}, 10000);
