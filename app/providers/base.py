@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 from enum import StrEnum
+from pathlib import Path
 import re
 from urllib.parse import urlparse
 
@@ -62,3 +63,7 @@ class MeetingProvider(ABC):
     @abstractmethod
     async def close(self) -> None:
         """Close the browser context and release resources."""
+
+    async def capture_screenshot(self, output_path: Path) -> bool:
+        """Capture a screenshot of the current meeting page if available."""
+        return False

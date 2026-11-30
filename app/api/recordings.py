@@ -50,6 +50,22 @@ def upload_recording(
     return {"id": session.id, "status": session.status, "recording_path": session.recording_path}
 
 
+@router.get("/{session_id}/thumbnail")
+def get_recording_thumbnail(
+    session_id: str,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    """Return the captured meeting screenshot thumbnail if available."""
+    session = db.get(MeetingSession, session_id)
+    if session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    thumb_path = settings.recordings_dir / f"{session_id}.jpg"
+    if not thumb_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thumbnail not found")
+    return FileResponse(path=thumb_path, media_type="image/jpeg")
+
+
 @router.get("/{session_id}/download")
 def download_recording(session_id: str, db: Session = Depends(get_db)):
     """Download the recorded audio file for a session."""

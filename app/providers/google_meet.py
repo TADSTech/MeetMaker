@@ -25,6 +25,12 @@ class GoogleMeetProvider(MeetingProvider):
         from playwright.async_api import async_playwright
 
         self.profile_dir.mkdir(parents=True, exist_ok=True)
+        for lock_name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+            lock_file = self.profile_dir / lock_name
+            if lock_file.exists() or lock_file.is_symlink():
+                lock_file.unlink(missing_ok=True)
+
+        logger.info("Launching Chromium with profile %s", self.profile_dir)
         self._playwright = await async_playwright().start()
         self._context = await self._playwright.chromium.launch_persistent_context(
             user_data_dir=str(self.profile_dir),
@@ -38,6 +44,18 @@ class GoogleMeetProvider(MeetingProvider):
             permissions=["microphone", "camera"],
         )
         self._page = self._context.pages[0] if self._context.pages else await self._context.new_page()
+
+    async def capture_screenshot(self, output_path: Path) -> bool:
+        """Save a JPEG screenshot of the current browser tab."""
+        if self._page is None or self._page.is_closed():
+            return False
+        try:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            await self._page.screenshot(path=str(output_path), type="jpeg", quality=75)
+            return True
+        except Exception as exc:
+            logger.debug("Screenshot capture failed: %s", exc)
+            return False
 
     async def authenticate(self) -> bool:
         """Check whether the persistent profile is signed into Google."""

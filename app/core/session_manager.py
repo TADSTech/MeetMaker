@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from pathlib import Path
+import time
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -60,6 +61,7 @@ class SessionManager:
         title: str = "Untitled Meeting",
         mode: str = OperatingMode.RECORD.value,
         profile: str = "general-meeting",
+        max_duration_minutes: int | None = None,
         auto_start: bool = True,
     ) -> MeetingSession:
         """Validate URL, enforce concurrency/duplicate guards, and persist a new session."""
@@ -92,6 +94,7 @@ class SessionManager:
             provider=provider_type.value,
             mode=mode,
             profile=profile,
+            max_duration_minutes=max_duration_minutes,
             status=SessionStatus.CREATED.value,
         )
         db.add(session)
@@ -204,6 +207,7 @@ class SessionManager:
         provider: MeetingProvider | None = None
         recorder: AudioRecorder | None = None
 
+        thumb_path = self.settings.recordings_dir / f"{session_id}.jpg"
         try:
             with self.session_factory() as db:
                 session = db.get(MeetingSession, session_id)
@@ -211,12 +215,25 @@ class SessionManager:
                     return
                 transition_session(session, SessionStatus.JOINING)
                 db.commit()
+                record_event(db, session_id, "joining_started", "Launching browser and navigating to meeting.")
                 meeting_url = session.meeting_url
                 provider_type = ProviderType(session.provider)
                 title = session.title
+                max_duration_minutes = session.max_duration_minutes
 
             provider = self._build_provider(provider_type)
-            join_status = await provider.join(meeting_url)
+            try:
+                join_status = await asyncio.wait_for(provider.join(meeting_url), timeout=75.0)
+            except asyncio.TimeoutError:
+                await provider.capture_screenshot(thumb_path)
+                await self._fail_session(
+                    session_id,
+                    SessionStatus.JOIN_FAILED,
+                    "Timed out after 75s while trying to join the meeting.",
+                )
+                return
+
+            await provider.capture_screenshot(thumb_path)
 
             if join_status == ProviderStatus.FAILED:
                 err = getattr(provider, "last_error", None) or "Failed to join meeting."
@@ -229,7 +246,7 @@ class SessionManager:
                     if session:
                         transition_session(session, SessionStatus.WAITING)
                         db.commit()
-                        record_event(db, session_id, "waiting_room", "Waiting to be admitted.")
+                        record_event(db, session_id, "waiting_room", "Waiting to be admitted by host.")
 
                 while not stop_event.is_set():
                     await asyncio.sleep(3)
@@ -248,6 +265,9 @@ class SessionManager:
             recording_path = self.settings.recordings_dir / f"{session_id}.m4a"
             recorder = AudioRecorder(self.settings, recording_path)
             await recorder.start()
+            recording_started_at = time.monotonic()
+
+            await provider.capture_screenshot(thumb_path)
 
             with self.session_factory() as db:
                 session = db.get(MeetingSession, session_id)
@@ -255,11 +275,33 @@ class SessionManager:
                     session.recording_path = str(recording_path)
                     transition_session(session, SessionStatus.RECORDING)
                     db.commit()
-                    record_event(db, session_id, "recording_started", f"Recording audio to {recording_path.name}.")
+                    msg = f"Recording audio to {recording_path.name}."
+                    if max_duration_minutes:
+                        msg += f" Auto-leave in {max_duration_minutes} min."
+                    record_event(db, session_id, "recording_started", msg)
 
-            # Monitor meeting & recording health until meeting ends or user stops
+            await self.ntfy.send(
+                title=f"MeetMaker Joined: {title}",
+                message="Recording started."
+                + (f" Auto-leave in {max_duration_minutes} min." if max_duration_minutes else ""),
+                severity="info",
+                tags=["studio_microphone"],
+            )
+
+            # Monitor meeting, recording health, and auto-leave timer
             while not stop_event.is_set():
                 await asyncio.sleep(5)
+                if max_duration_minutes and (time.monotonic() - recording_started_at) >= max_duration_minutes * 60:
+                    logger.info("Auto-leave timer reached (%d min) for session %s", max_duration_minutes, session_id)
+                    with self.session_factory() as db:
+                        record_event(
+                            db,
+                            session_id,
+                            "auto_leave",
+                            f"Auto-leave timer reached ({max_duration_minutes} min). Leaving meeting.",
+                        )
+                    break
+
                 p_status = await provider.get_status()
                 if p_status == ProviderStatus.ENDED:
                     logger.info("Meeting ended for session %s", session_id)

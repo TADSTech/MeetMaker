@@ -38,10 +38,16 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expi
 
 
 def init_db(target_engine=None) -> None:
-    """Create all database tables if they do not exist."""
+    """Create all database tables and apply lightweight additive column migrations."""
+    from sqlalchemy import text
     from app.database import models  # noqa: F401
 
-    Base.metadata.create_all(bind=target_engine or engine)
+    eng = target_engine or engine
+    Base.metadata.create_all(bind=eng)
+    with eng.begin() as conn:
+        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(meeting_sessions)")).fetchall()}
+        if "max_duration_minutes" not in cols:
+            conn.execute(text("ALTER TABLE meeting_sessions ADD COLUMN max_duration_minutes INTEGER"))
 
 
 def get_db() -> Generator[Session, None, None]:

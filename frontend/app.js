@@ -3,6 +3,7 @@ let activeFilter = "all";
 let currentSessionId = null;
 let cachedMeetings = [];
 let unlockedApiKey = null;
+const thumbUrlCache = new Map();
 
 const ENC_STORAGE_KEY = "meetmaker_enc_key";
 const BIO_ENC_KEY = "meetmaker_bio_enc";
@@ -503,10 +504,12 @@ function renderMeetingsList() {
     const card = document.createElement("article");
     card.className = "trail-card";
     const mins = m.duration_seconds ? `${Math.max(1, Math.round(m.duration_seconds / 60))} min` : "Live";
-    const photoUrl = SESSION_PHOTOS[idx % SESSION_PHOTOS.length];
+    const fallbackPhoto = SESSION_PHOTOS[idx % SESSION_PHOTOS.length];
+    const cachedThumb = thumbUrlCache.get(m.id);
+    const imgSrc = cachedThumb || fallbackPhoto;
     card.innerHTML = `
       <div class="trail-banner">
-        <img class="trail-photo" src="${photoUrl}" alt="${escapeHtml(m.title)}" loading="lazy" />
+        <img class="trail-photo" src="${imgSrc}" alt="${escapeHtml(m.title)}" loading="lazy" />
       </div>
       <div class="trail-body">
         <div class="trail-title-row">
@@ -524,7 +527,25 @@ function renderMeetingsList() {
     `;
     card.onclick = () => openMeetingDetail(m.id);
     listEl.appendChild(card);
+
+    if (m.has_thumbnail && !cachedThumb && !IS_DEMO_MODE) {
+      loadThumbnailForCard(m.id, card.querySelector(".trail-photo"));
+    }
   });
+}
+
+async function loadThumbnailForCard(sessionId, imgEl) {
+  try {
+    const headers = {};
+    const key = getApiKey();
+    if (key) headers["X-API-Key"] = key;
+    const res = await fetch(`/api/recordings/${sessionId}/thumbnail`, { headers });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    thumbUrlCache.set(sessionId, objUrl);
+    if (imgEl && imgEl.isConnected) imgEl.src = objUrl;
+  } catch (_) {}
 }
 
 async function loadMeetings() {
@@ -546,11 +567,19 @@ async function loadMeetings() {
   }
 }
 
+function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return "0 KB";
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 async function openMeetingDetail(sessionId) {
   currentSessionId = sessionId;
   switchView("detail");
   const card = document.getElementById("detailCard");
-  card.innerHTML = '<div class="card"><p class="empty-state">Loading session...</p></div>';
+  if (!card.querySelector(".detail-tabs")) {
+    card.innerHTML = '<div class="card"><p class="empty-state">Loading session...</p></div>';
+  }
 
   try {
     const [meeting, report] = await Promise.all([
@@ -559,14 +588,18 @@ async function openMeetingDetail(sessionId) {
     ]);
 
     const isActive = ["CREATED", "JOINING", "WAITING", "RECORDING", "FINALIZING"].includes(meeting.status);
-    const mins = meeting.duration_seconds ? `${Math.max(1, Math.round(meeting.duration_seconds / 60))} min` : "In progress";
+    const mins = meeting.duration_seconds
+      ? `${Math.max(1, Math.round(meeting.duration_seconds / 60))} min`
+      : meeting.recording_size_bytes
+      ? `Audio: ${formatBytes(meeting.recording_size_bytes)}`
+      : "In progress";
 
     const summaryBody = report.summary
       ? `
         <div class="detail-subhead">Overview</div>
         <pre>${escapeHtml(report.summary.summary_text)}</pre>
       `
-      : `<p class="muted-copy">Summary not ready yet (${escapeHtml(meeting.status)}).</p>`;
+      : `<p class="muted-copy">Summary not ready yet (${escapeHtml(statusLabel(meeting.status))}).</p>`;
 
     const actionsBody = report.summary
       ? `
@@ -584,6 +617,20 @@ async function openMeetingDetail(sessionId) {
       `
       : `<p class="muted-copy">Transcript not generated yet.</p>`;
 
+    const events = meeting.events || [];
+    const activityLines = events
+      .map((ev) => {
+        const ts = ev.created_at ? new Date(ev.created_at).toLocaleTimeString() : "";
+        return `${ts ? `[${ts}] ` : ""}${ev.message}`;
+      })
+      .join("\n");
+    const activityBody = `
+      <div class="detail-subhead">Live Activity${meeting.max_duration_minutes ? ` · Auto-leave ${meeting.max_duration_minutes}m` : ""}</div>
+      <pre>${escapeHtml(activityLines || "No events recorded yet.")}</pre>
+    `;
+
+    const defaultTab = isActive ? "activity" : "summary";
+
     card.innerHTML = `
       <div class="card">
         <div class="section-header">
@@ -591,18 +638,20 @@ async function openMeetingDetail(sessionId) {
           <span class="status-text ${statusClass(meeting.status)}">${escapeHtml(statusLabel(meeting.status))}</span>
         </div>
         <div class="stats-strip">
-          <div class="stat-cell"><small>Duration</small><strong>${escapeHtml(mins)}</strong></div>
+          <div class="stat-cell"><small>Capture</small><strong>${escapeHtml(mins)}</strong></div>
           <div class="stat-cell"><small>Provider</small><strong>${escapeHtml(formatProvider(meeting.provider))}</strong></div>
           <div class="stat-cell"><small>Profile</small><strong>${escapeHtml(meeting.profile)}</strong></div>
         </div>
         <div class="detail-tabs">
-          <button type="button" class="detail-tab active" data-tab="summary">Summary</button>
-          <button type="button" class="detail-tab" data-tab="actions">Actions</button>
-          <button type="button" class="detail-tab" data-tab="transcript">Transcript</button>
+          <button type="button" class="detail-tab ${defaultTab === "summary" ? "active" : ""}" data-tab="summary">Summary</button>
+          <button type="button" class="detail-tab ${defaultTab === "actions" ? "active" : ""}" data-tab="actions">Actions</button>
+          <button type="button" class="detail-tab ${defaultTab === "transcript" ? "active" : ""}" data-tab="transcript">Transcript</button>
+          <button type="button" class="detail-tab ${defaultTab === "activity" ? "active" : ""}" data-tab="activity">Activity</button>
         </div>
-        <div id="tabSummary" class="detail-content">${summaryBody}</div>
-        <div id="tabActions" class="detail-content hidden">${actionsBody}</div>
-        <div id="tabTranscript" class="detail-content hidden">${transcriptBody}</div>
+        <div id="tabSummary" class="detail-content ${defaultTab === "summary" ? "" : "hidden"}">${summaryBody}</div>
+        <div id="tabActions" class="detail-content ${defaultTab === "actions" ? "" : "hidden"}">${actionsBody}</div>
+        <div id="tabTranscript" class="detail-content ${defaultTab === "transcript" ? "" : "hidden"}">${transcriptBody}</div>
+        <div id="tabActivity" class="detail-content ${defaultTab === "activity" ? "" : "hidden"}">${activityBody}</div>
         ${meeting.error_message ? `<div class="detail-subhead">Error</div><pre>${escapeHtml(meeting.error_message)}</pre>` : ""}
         <div class="detail-actions">
           ${isActive ? '<button class="danger-btn" id="stopMeetingBtn" type="button">Stop &amp; Finalize</button>' : '<button class="danger-btn" id="deleteMeetingBtn" type="button">Delete Session</button>'}
@@ -618,6 +667,7 @@ async function openMeetingDetail(sessionId) {
         document.getElementById("tabSummary").classList.toggle("hidden", target !== "summary");
         document.getElementById("tabActions").classList.toggle("hidden", target !== "actions");
         document.getElementById("tabTranscript").classList.toggle("hidden", target !== "transcript");
+        document.getElementById("tabActivity").classList.toggle("hidden", target !== "activity");
       });
     });
 
@@ -697,6 +747,8 @@ document.getElementById("newMeetingForm").addEventListener("submit", async (e) =
   const meetingUrl = document.getElementById("meetingUrl").value.trim();
   const title = document.getElementById("meetingTitle").value.trim() || "Untitled Meeting";
   const profile = document.getElementById("meetingProfile").value;
+  const maxMinsRaw = document.getElementById("maxDurationMinutes").value.trim();
+  const max_duration_minutes = maxMinsRaw ? parseInt(maxMinsRaw, 10) : null;
   try {
     await apiFetch("/api/meetings", {
       method: "POST",
@@ -705,10 +757,12 @@ document.getElementById("newMeetingForm").addEventListener("submit", async (e) =
         title,
         mode: selectedMode,
         profile,
+        max_duration_minutes,
       }),
     });
     document.getElementById("meetingUrl").value = "";
     document.getElementById("meetingTitle").value = "";
+    document.getElementById("maxDurationMinutes").value = "";
     showToast("Meeting session started");
     switchView("dashboard");
     loadMeetings();
@@ -852,5 +906,10 @@ checkHealth();
 loadProfiles();
 loadMeetings();
 setInterval(() => {
-  if (!needsUnlock()) loadMeetings();
-}, 10000);
+  if (needsUnlock()) return;
+  if (!document.getElementById("detailView").classList.contains("hidden") && currentSessionId) {
+    openMeetingDetail(currentSessionId);
+  } else {
+    loadMeetings();
+  }
+}, 5000);
