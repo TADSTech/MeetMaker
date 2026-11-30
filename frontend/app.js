@@ -3,6 +3,8 @@ let activeFilter = "all";
 let currentSessionId = null;
 let cachedMeetings = [];
 let unlockedApiKey = null;
+let failedPinAttempts = 0;
+let pinLockedUntil = 0;
 const thumbUrlCache = new Map();
 
 const ENC_STORAGE_KEY = "meetmaker_enc_key";
@@ -371,7 +373,16 @@ function openModal({
       secondaryBtn.classList.add("hidden");
     }
 
+    const handleEnter = (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault(); // Prevent any native GET form submission that could leak secrets in URL
+        confirmBtn.click();
+      }
+    };
+
     const cleanup = (result) => {
+      inputEl.onkeydown = null;
+      pinEl.onkeydown = null;
       bioBtn.onclick = null;
       secondaryBtn.onclick = null;
       cancelBtn.onclick = null;
@@ -381,6 +392,8 @@ function openModal({
       resolve(result);
     };
 
+    inputEl.onkeydown = handleEnter;
+    pinEl.onkeydown = handleEnter;
     bioBtn.onclick = () => cleanup({ action: "biometric" });
     secondaryBtn.onclick = () => cleanup({ action: "secondary" });
     cancelBtn.onclick = () => cleanup(null);
@@ -392,6 +405,9 @@ function openModal({
       );
     dialog.oncancel = () => cleanup(null);
     dialog.showModal();
+    if (showInput) {
+      (showKeyField ? inputEl : pinEl).focus();
+    }
   });
 }
 
@@ -816,12 +832,25 @@ document.getElementById("settingsBtn").addEventListener("click", async () => {
       return;
     }
     if (hasPinEnc) {
+      const now = Date.now();
+      if (now < pinLockedUntil) {
+        const waitSec = Math.ceil((pinLockedUntil - now) / 1000);
+        await openModal({ title: "Too Many Attempts", message: `Wait ${waitSec}s before trying your PIN again.`, confirmText: "OK" });
+        return;
+      }
       try {
         await decryptStoredApiKey(res.pin);
+        failedPinAttempts = 0;
+        pinLockedUntil = 0;
         showToast("Unlocked for this session");
         loadProfiles();
         loadMeetings();
       } catch (_) {
+        failedPinAttempts += 1;
+        if (failedPinAttempts >= 3) {
+          const backoffMs = Math.min(60000, 15000 * 2 ** (failedPinAttempts - 3));
+          pinLockedUntil = Date.now() + backoffMs;
+        }
         await openModal({ title: "Unlock Failed", message: "Incorrect Device PIN.", confirmText: "OK" });
       }
     }
