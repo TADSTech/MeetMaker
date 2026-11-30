@@ -1,29 +1,23 @@
-"""One-command Google Meet profile sign-in script (zero extra browser downloads).
+"""One-command Google Meet sign-in script (zero extra browser downloads, cross-OS).
 
-Uses your already-installed Chrome/Edge/Chromium (0 MB download) or an instabox/VPS
-desktop (--remote), and optionally syncs only the lightweight auth/session files
-(skipping caches) into the Docker volume.
+Uses your already-installed Chrome/Edge/Brave (0 MB download) with local CDP to
+export decrypted Google session cookies into an OS-independent storage_state.json
+(~15 KB) that works on any Linux Docker VPS (DigitalOcean, Hetzner, AWS, instabox).
 """
 
 import argparse
+import base64
+import hashlib
+import json
 import os
 from pathlib import Path
 import platform
 import shutil
+import socket
+import struct
 import subprocess
 import sys
-import time
-
-CACHE_DIRS = {
-    "Cache",
-    "Code Cache",
-    "GPUCache",
-    "ShaderCache",
-    "GrShaderCache",
-    "GraphiteDawnCache",
-    "DawnCache",
-    "Crashpad",
-}
+import urllib.request
 
 
 def find_system_browser() -> str | None:
@@ -42,6 +36,7 @@ def find_system_browser() -> str | None:
             rf"{prog_x86}\Microsoft\Edge\Application\msedge.exe",
             rf"{prog_files}\Microsoft\Edge\Application\msedge.exe",
             rf"{prog_files}\BraveSoftware\Brave-Browser\Application\brave.exe",
+            rf"{local_app}\BraveSoftware\Brave-Browser\Application\brave.exe",
         ]
     elif system == "Darwin":
         candidates = [
@@ -61,74 +56,159 @@ def find_system_browser() -> str | None:
     return None
 
 
-def copy_lightweight_profile(src: Path, dst: Path) -> None:
-    """Copy profile excluding heavy browser caches to save storage and bandwidth."""
-    if dst.exists():
-        shutil.rmtree(dst)
-    shutil.copytree(
-        src,
-        dst,
-        ignore=lambda _d, names: [n for n in names if n in CACHE_DIRS],
-    )
+def _cdp_get_cookies(port: int = 9222) -> list[dict]:
+    """Fetch decrypted cookies from local browser CDP using Python stdlib only."""
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as resp:
+        targets = json.loads(resp.read().decode("utf-8"))
+
+    ws_url = next((t["webSocketDebuggerUrl"] for t in targets if t.get("webSocketDebuggerUrl")), None)
+    if not ws_url:
+        raise RuntimeError("No WebSocket debugger target found on browser.")
+
+    # Parse ws://127.0.0.1:port/path
+    without_scheme = ws_url.split("://", 1)[1]
+    host_port, path = without_scheme.split("/", 1)
+    host, port_str = host_port.split(":")
+    path = "/" + path
+
+    sock = socket.create_connection((host, int(port_str)), timeout=10)
+    try:
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        req = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}:{port_str}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        )
+        sock.sendall(req.encode("ascii"))
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            buf += sock.recv(4096)
+
+        # Send masked text frame: {"id": 1, "method": "Network.getAllCookies"}
+        payload = json.dumps({"id": 1, "method": "Network.getAllCookies"}).encode("utf-8")
+        mask = os.urandom(4)
+        header = bytearray([0x81])
+        length = len(payload)
+        if length < 126:
+            header.append(0x80 | length)
+        elif length < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", length))
+        header.extend(mask)
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        sock.sendall(bytes(header) + masked)
+
+        # Read server response frame(s)
+        def recv_exact(n: int) -> bytes:
+            data = bytearray()
+            while len(data) < n:
+                chunk = sock.recv(n - len(data))
+                if not chunk:
+                    raise RuntimeError("CDP WebSocket closed unexpectedly")
+                data.extend(chunk)
+            return bytes(data)
+
+        while True:
+            b1, b2 = recv_exact(2)
+            plen = b2 & 0x7F
+            if plen == 126:
+                plen = struct.unpack("!H", recv_exact(2))[0]
+            elif plen == 127:
+                plen = struct.unpack("!Q", recv_exact(8))[0]
+            if b2 & 0x80:
+                _ = recv_exact(4)
+            frame = recv_exact(plen)
+            if (b1 & 0x0F) == 0x1:
+                msg = json.loads(frame.decode("utf-8"))
+                if msg.get("id") == 1:
+                    return msg.get("result", {}).get("cookies", [])
+    finally:
+        sock.close()
+
+
+def _to_playwright_cookies(cdp_cookies: list[dict]) -> list[dict]:
+    """Convert CDP cookies for Google domains into Playwright storage_state format."""
+    out: list[dict] = []
+    for c in cdp_cookies:
+        domain = c.get("domain", "")
+        if "google.com" not in domain:
+            continue
+        same_site = c.get("sameSite", "Lax")
+        if same_site not in ("Strict", "Lax", "None"):
+            same_site = "Lax"
+        out.append(
+            {
+                "name": c["name"],
+                "value": c["value"],
+                "domain": domain,
+                "path": c.get("path", "/"),
+                "expires": c.get("expires", -1),
+                "httpOnly": bool(c.get("httpOnly", False)),
+                "secure": bool(c.get("secure", True)),
+                "sameSite": same_site,
+            }
+        )
+    return out
 
 
 def local_login(profile_dir: Path, sync_host: str | None) -> None:
     browser = find_system_browser()
     if not browser:
-        print("No installed Chrome/Edge/Chromium found. Use --remote <ssh-host> instead.")
+        print("No installed Chrome/Edge/Brave found. Use --remote <ssh-host> instead.")
         sys.exit(1)
 
     profile_dir.mkdir(parents=True, exist_ok=True)
+    port = 9222
     print(f"Using system browser: {browser}")
     print(f"Profile directory:    {profile_dir.resolve()}")
-    print("\n1. Sign into your Google account in the browser window that opens.")
-    print("2. Once https://meet.google.com shows you signed in, CLOSE the browser window.\n")
+    print("\n1. Sign into https://meet.google.com in the browser window that opens.")
+    print("2. Leave the window open and press Enter here once you are signed in.\n")
 
-    started = time.monotonic()
-    subprocess.run(
+    proc = subprocess.Popen(
         [
             browser,
             f"--user-data-dir={profile_dir.resolve()}",
+            f"--remote-debugging-port={port}",
             "--new-window",
-            "--disable-background-mode",
             "--no-first-run",
             "--no-default-browser-check",
             "https://meet.google.com/",
-        ],
-        check=False,
+        ]
     )
-    if (time.monotonic() - started) < 5.0:
-        input("Browser opened in an existing process. Close that Chrome window after signing in, then press Enter... ")
+
+    try:
+        input("Press Enter AFTER you finish signing into Google Meet... ")
+        cdp_cookies = _cdp_get_cookies(port)
+        pw_cookies = _to_playwright_cookies(cdp_cookies)
+        if not pw_cookies:
+            print("Warning: No Google cookies captured. Make sure you signed in before pressing Enter.")
+            sys.exit(1)
+
+        state_file = profile_dir / "storage_state.json"
+        state_file.write_text(json.dumps({"cookies": pw_cookies}, indent=2), encoding="utf-8")
+        print(f"Saved {len(pw_cookies)} Google cookies to {state_file} ({state_file.stat().st_size // 1024 + 1} KB)")
+    finally:
+        proc.terminate()
 
     if sync_host:
-        cookies_file = profile_dir / "Default" / "Network" / "Cookies"
-        while cookies_file.exists():
-            try:
-                with cookies_file.open("rb"):
-                    break
-            except PermissionError:
-                input("Chrome is still locking the Cookies file. Close the Chrome window completely and press Enter to retry... ")
-
-        slim_dir = profile_dir.parent / "_slim_google_meet"
-        copy_lightweight_profile(profile_dir, slim_dir)
-        print(f"\nSyncing lightweight session (caches excluded) to {sync_host}...")
-        tar_proc = subprocess.Popen(
-            ["tar", "-C", str(slim_dir), "-cf", "-", "."],
-            stdout=subprocess.PIPE,
-        )
+        print(f"Uploading storage_state.json to {sync_host}...")
+        subprocess.run(["scp", str(state_file), f"{sync_host}:/tmp/mm_state.json"], check=True)
         subprocess.run(
             [
                 "ssh",
                 sync_host,
-                "mkdir -p /tmp/mm_profile && rm -rf /tmp/mm_profile/* && tar -xf - -C /tmp/mm_profile && "
-                "cd ~/MeetMaker && docker compose cp /tmp/mm_profile/. meetmaker:/data/meetmaker/profiles/google_meet/ && "
-                "rm -rf /tmp/mm_profile",
+                "cd ~/MeetMaker && docker compose exec -T meetmaker mkdir -p /data/meetmaker/profiles/google_meet && "
+                "docker compose cp /tmp/mm_state.json meetmaker:/data/meetmaker/profiles/google_meet/storage_state.json && "
+                "rm -f /tmp/mm_state.json",
             ],
-            stdin=tar_proc.stdout,
             check=True,
         )
-        tar_proc.wait()
-        shutil.rmtree(slim_dir, ignore_errors=True)
         print("Synced Google Meet session into the remote MeetMaker container.")
 
 
@@ -159,7 +239,7 @@ def remote_login(ssh_host: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Lightweight one-time Google Meet sign-in (uses existing browser, 0 MB download)."
+        description="Lightweight one-time Google Meet sign-in (0 MB browser download, cross-OS)."
     )
     parser.add_argument(
         "--profile-dir",
@@ -170,12 +250,12 @@ def main() -> None:
     parser.add_argument(
         "--sync",
         metavar="SSH_HOST",
-        help="After local login, copy lightweight session (no caches) to remote Docker container",
+        help="Export decrypted Google cookies (~15 KB storage_state.json) to any remote Docker VPS",
     )
     parser.add_argument(
         "--remote",
         metavar="SSH_HOST",
-        help="Sign in directly on a remote host desktop (e.g., instabox DISPLAY=:1) with zero local storage",
+        help="Sign in directly on a remote host desktop (e.g., instabox DISPLAY=:1)",
     )
     args = parser.parse_args()
 

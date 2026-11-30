@@ -58,7 +58,7 @@ MeetMaker is a record-first, self-hosted meeting agent with deferred transcripti
 
 MeetMaker joins meetings using a persistent Chromium profile at `/data/meetmaker/profiles/google_meet` (it never bypasses login, MFA, or CAPTCHAs). You only need to sign in **once** — `scripts/meet_login.py` uses Python's standard library and your existing browser (**0 MB** extra browser downloads):
 
-- **Local machine + remote VPS** (opens your existing Chrome/Edge/Brave, strips heavy cache folders, and copies only session/cookies into the container):
+- **Any VPS (Windows / macOS / Linux -> Linux Docker)** — opens your existing Chrome/Edge/Brave, exports decrypted Google session cookies into a single ~15 KB `storage_state.json` (works cross-OS!), and uploads it to your VPS:
   ```bash
   python3 scripts/meet_login.py --sync user@your-vps
   ```

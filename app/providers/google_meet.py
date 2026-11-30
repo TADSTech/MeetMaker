@@ -1,5 +1,6 @@
 """Google Meet Playwright automation provider."""
 
+import json
 import logging
 from pathlib import Path
 
@@ -44,6 +45,17 @@ class GoogleMeetProvider(MeetingProvider):
             permissions=["microphone", "camera"],
         )
         self._page = self._context.pages[0] if self._context.pages else await self._context.new_page()
+
+        state_file = self.profile_dir / "storage_state.json"
+        if state_file.exists():
+            try:
+                state = json.loads(state_file.read_text(encoding="utf-8"))
+                cookies = state.get("cookies", [])
+                if cookies:
+                    await self._context.add_cookies(cookies)
+                    logger.info("Loaded %d cookie(s) from storage_state.json", len(cookies))
+            except Exception as exc:
+                logger.warning("Failed to load storage_state.json: %s", exc)
 
     async def capture_screenshot(self, output_path: Path) -> bool:
         """Save a JPEG screenshot of the current browser tab."""
