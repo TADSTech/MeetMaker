@@ -133,8 +133,19 @@ def local_login(profile_dir: Path, sync_host: str | None) -> None:
 
 
 def remote_login(ssh_host: str) -> None:
+    print(f"Checking desktop display on {ssh_host}...")
+    check = subprocess.run(
+        ["ssh", ssh_host, "test -S /tmp/.X11-unix/X1"],
+        check=False,
+    )
+    if check.returncode != 0:
+        input(
+            "\nDisplay :1 is not active yet. Open the Computer tab in your instabox dashboard "
+            "to start the desktop, then press Enter... "
+        )
+
     print(f"Launching Chromium on {ssh_host} (DISPLAY=:1)...")
-    print("Open your instabox Computer tab, sign into https://meet.google.com, then close Chromium.")
+    print("Sign into https://meet.google.com in the Computer tab, then close Chromium.")
     remote_cmd = (
         "mkdir -p /tmp/mm_login && "
         "DISPLAY=:1 chromium --user-data-dir=/tmp/mm_login --no-first-run https://meet.google.com/ && "
