@@ -133,26 +133,25 @@ def local_login(profile_dir: Path, sync_host: str | None) -> None:
 
 
 def remote_login(ssh_host: str) -> None:
-    print(f"Checking desktop display on {ssh_host}...")
-    check = subprocess.run(
-        ["ssh", ssh_host, "test -S /tmp/.X11-unix/X1"],
-        check=False,
-    )
-    if check.returncode != 0:
-        input(
-            "\nDisplay :1 is not active yet. Open the Computer tab in your instabox dashboard "
-            "to start the desktop, then press Enter... "
-        )
-
-    print(f"Launching Chromium on {ssh_host} (DISPLAY=:1)...")
-    print("Sign into https://meet.google.com in the Computer tab, then close Chromium.")
+    print(f"Preparing desktop display :1 on {ssh_host}...")
+    print("Open the Computer tab for 'beatforge' in your instabox dashboard, sign into https://meet.google.com, then close Chromium.")
     remote_cmd = (
+        "STARTED_VNC=0; "
+        "if [ ! -S /tmp/.X11-unix/X1 ]; then "
+        "  Xvnc :1 -rfbport 5901 -geometry 1280x800 -SecurityTypes None -localhost >/tmp/mm_vnc.log 2>&1 & "
+        "  VNC_PID=$!; STARTED_VNC=1; sleep 2; "
+        "fi; "
         "mkdir -p /tmp/mm_login && "
-        "DISPLAY=:1 chromium --user-data-dir=/tmp/mm_login --no-first-run https://meet.google.com/ && "
-        "cd ~/MeetMaker && "
-        "docker compose exec -T meetmaker mkdir -p /data/meetmaker/profiles/google_meet && "
-        "docker compose cp /tmp/mm_login/. meetmaker:/data/meetmaker/profiles/google_meet/ && "
-        "rm -rf /tmp/mm_login"
+        "DISPLAY=:1 chromium --user-data-dir=/tmp/mm_login --no-first-run --window-size=1280,800 https://meet.google.com/; "
+        "STATUS=$?; "
+        "if [ $STARTED_VNC -eq 1 ]; then kill $VNC_PID 2>/dev/null || true; fi; "
+        "if [ $STATUS -eq 0 ]; then "
+        "  cd ~/MeetMaker && "
+        "  docker compose exec -T meetmaker mkdir -p /data/meetmaker/profiles/google_meet && "
+        "  docker compose cp /tmp/mm_login/. meetmaker:/data/meetmaker/profiles/google_meet/; "
+        "fi; "
+        "rm -rf /tmp/mm_login; "
+        "exit $STATUS"
     )
     subprocess.run(["ssh", ssh_host, remote_cmd], check=True)
     print("Google Meet session saved directly into the MeetMaker container.")
