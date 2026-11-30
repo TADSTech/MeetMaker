@@ -78,7 +78,9 @@ def test_validate_meeting_url():
 
 
 def test_create_meeting_concurrency_and_duplicate_guards(test_env):
+    settings, TestSessionLocal = test_env
     with TestClient(app) as client:
+        app.state.session_manager = SessionManager(settings=settings, session_factory=TestSessionLocal)
         # Health check
         r = client.get("/health")
         assert r.status_code == 200
@@ -108,6 +110,11 @@ def test_create_meeting_concurrency_and_duplicate_guards(test_env):
             },
         )
         assert r2.status_code == 409
+
+        # Stopping an orphaned active session (no background task) cancels it cleanly
+        stop_resp = client.post(f"/api/meetings/{data['id']}/stop")
+        assert stop_resp.status_code == 200
+        assert stop_resp.json()["status"] == SessionStatus.CANCELLED.value
 
 
 @pytest.mark.asyncio

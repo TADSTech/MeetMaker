@@ -122,9 +122,61 @@ class SessionManager:
         self._stop_signals.pop(session_id, None)
 
     async def stop_session(self, session_id: str) -> None:
-        """Request an active meeting session to leave and finalize."""
+        """Request an active meeting session to leave and finalize, or clean up orphaned sessions."""
         if session_id in self._stop_signals:
             self._stop_signals[session_id].set()
+            # If still in JOINING/WAITING (before recording), cancel task so it exits immediately
+            with self.session_factory() as db:
+                session = db.get(MeetingSession, session_id)
+                if session and session.status in {
+                    SessionStatus.CREATED.value,
+                    SessionStatus.JOINING.value,
+                    SessionStatus.WAITING.value,
+                }:
+                    task = self._active_tasks.get(session_id)
+                    if task and not task.done():
+                        task.cancel()
+                    await self._cancel_session(session_id)
+            return
+
+        # Orphaned active session (e.g., after container restart): transition cleanly
+        with self.session_factory() as db:
+            session = db.get(MeetingSession, session_id)
+            if session is None or session.status not in ACTIVE_MEETING_STATUSES:
+                return
+            if session.status == SessionStatus.RECORDING.value and session.recording_path and Path(session.recording_path).exists():
+                transition_session(session, SessionStatus.FINALIZING)
+                self.enqueue_processing(db, session)
+                record_event(db, session_id, "queued", "Orphaned recording finalized and queued.")
+            else:
+                try:
+                    transition_session(session, SessionStatus.CANCELLED)
+                except Exception:
+                    session.status = SessionStatus.CANCELLED.value
+                db.commit()
+                record_event(db, session_id, "cancelled", "Session cancelled.")
+
+    def recover_orphaned_sessions(self) -> int:
+        """Clean up active sessions left behind by a previous process/container restart."""
+        with self.session_factory() as db:
+            orphans = db.scalars(
+                select(MeetingSession).where(MeetingSession.status.in_(ACTIVE_MEETING_STATUSES))
+            ).all()
+            count = 0
+            for session in orphans:
+                if session.status == SessionStatus.RECORDING.value and session.recording_path and Path(session.recording_path).exists():
+                    transition_session(session, SessionStatus.FINALIZING)
+                    self.enqueue_processing(db, session)
+                else:
+                    try:
+                        transition_session(session, SessionStatus.CANCELLED, error_message="Interrupted by server restart.")
+                    except Exception:
+                        session.status = SessionStatus.CANCELLED.value
+                    db.commit()
+                count += 1
+            if count:
+                logger.info("Recovered %d orphaned active session(s) on startup.", count)
+            return count
 
     async def shutdown_all(self) -> None:
         """Stop all active meeting tasks during application shutdown."""

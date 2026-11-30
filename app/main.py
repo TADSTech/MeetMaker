@@ -20,6 +20,7 @@ async def lifespan(app: FastAPI):
     init_db()
 
     session_manager = SessionManager(settings=settings, session_factory=SessionLocal)
+    session_manager.recover_orphaned_sessions()
     worker = ProcessingWorker(settings=settings, session_factory=SessionLocal)
     app.state.session_manager = session_manager
     app.state.worker = worker

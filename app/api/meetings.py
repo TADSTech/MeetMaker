@@ -139,7 +139,8 @@ async def stop_meeting(
             detail=f"Session is not active (status={session.status})",
         )
     await manager.stop_session(session_id)
-    db.refresh(session)
+    db.rollback()
+    session = db.get(MeetingSession, session_id)
     return _to_response(session)
 
 
