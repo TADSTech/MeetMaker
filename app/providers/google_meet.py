@@ -80,6 +80,18 @@ class GoogleMeetProvider(MeetingProvider):
             return False
         return True
 
+    async def _ensure_mic_and_cam_off(self) -> None:
+        """Explicitly turn off mic and camera only if currently on (never toggle blindly)."""
+        if self._page is None or self._page.is_closed():
+            return
+        for label in ("Turn off microphone", "Turn off camera"):
+            btn = self._page.locator(
+                f'button[aria-label*="{label}" i], [role="button"][aria-label*="{label}" i]'
+            ).first
+            if await btn.count() > 0 and await btn.is_visible():
+                await btn.click()
+                await self._page.wait_for_timeout(300)
+
     async def join(self, meeting_url: str) -> ProviderStatus:
         """Navigate to Google Meet, mute mic/cam, and click Join / Ask to join."""
         await self._ensure_browser()
@@ -107,10 +119,9 @@ class GoogleMeetProvider(MeetingProvider):
                 self.last_error = "Invalid or expired Google Meet link."
                 return ProviderStatus.FAILED
 
-            # Mute microphone and turn off camera using keyboard shortcuts (Ctrl+D / Ctrl+E)
-            await self._page.keyboard.press("Control+d")
-            await self._page.keyboard.press("Control+e")
-            await self._page.wait_for_timeout(500)
+            # Ensure microphone and camera are explicitly turned off (never toggle blindly)
+            await self._ensure_mic_and_cam_off()
+            await self._page.wait_for_timeout(400)
 
             # Click "Join now", "Ask to join", or "Switch here"
             join_selectors = [
@@ -134,6 +145,7 @@ class GoogleMeetProvider(MeetingProvider):
                 return ProviderStatus.FAILED
 
             await self._page.wait_for_timeout(2000)
+            await self._ensure_mic_and_cam_off()
             return await self.get_status()
         except Exception as exc:
             logger.exception("Google Meet join error: %s", exc)
