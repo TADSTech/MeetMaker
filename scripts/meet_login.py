@@ -12,6 +12,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import time
 
 CACHE_DIRS = {
     "Cache",
@@ -83,37 +84,41 @@ def local_login(profile_dir: Path, sync_host: str | None) -> None:
     print("\n1. Sign into your Google account in the browser window that opens.")
     print("2. Once https://meet.google.com shows you signed in, CLOSE the browser window.\n")
 
+    started = time.monotonic()
     subprocess.run(
         [
             browser,
             f"--user-data-dir={profile_dir.resolve()}",
+            "--new-window",
             "--no-first-run",
             "--no-default-browser-check",
             "https://meet.google.com/",
         ],
         check=False,
     )
+    if (time.monotonic() - started) < 5.0:
+        input("Browser opened in an existing process. Press Enter AFTER you finish signing in... ")
 
     if sync_host:
         slim_dir = profile_dir.parent / "_slim_google_meet"
         copy_lightweight_profile(profile_dir, slim_dir)
         print(f"\nSyncing lightweight session (caches excluded) to {sync_host}...")
-        subprocess.run(
-            ["ssh", sync_host, "mkdir -p /tmp/mm_profile && rm -rf /tmp/mm_profile/*"],
-            check=True,
-        )
-        subprocess.run(
-            ["scp", "-r", str(slim_dir) + "/.", f"{sync_host}:/tmp/mm_profile/"],
-            check=True,
+        tar_proc = subprocess.Popen(
+            ["tar", "-C", str(slim_dir), "-cf", "-", "."],
+            stdout=subprocess.PIPE,
         )
         subprocess.run(
             [
                 "ssh",
                 sync_host,
-                "cd ~/MeetMaker && docker compose cp /tmp/mm_profile/. meetmaker:/data/meetmaker/profiles/google_meet/ && rm -rf /tmp/mm_profile",
+                "mkdir -p /tmp/mm_profile && rm -rf /tmp/mm_profile/* && tar -xf - -C /tmp/mm_profile && "
+                "cd ~/MeetMaker && docker compose cp /tmp/mm_profile/. meetmaker:/data/meetmaker/profiles/google_meet/ && "
+                "rm -rf /tmp/mm_profile",
             ],
+            stdin=tar_proc.stdout,
             check=True,
         )
+        tar_proc.wait()
         shutil.rmtree(slim_dir, ignore_errors=True)
         print("Synced Google Meet session into the remote MeetMaker container.")
 
