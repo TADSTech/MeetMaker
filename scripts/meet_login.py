@@ -90,6 +90,7 @@ def local_login(profile_dir: Path, sync_host: str | None) -> None:
             browser,
             f"--user-data-dir={profile_dir.resolve()}",
             "--new-window",
+            "--disable-background-mode",
             "--no-first-run",
             "--no-default-browser-check",
             "https://meet.google.com/",
@@ -97,9 +98,17 @@ def local_login(profile_dir: Path, sync_host: str | None) -> None:
         check=False,
     )
     if (time.monotonic() - started) < 5.0:
-        input("Browser opened in an existing process. Press Enter AFTER you finish signing in... ")
+        input("Browser opened in an existing process. Close that Chrome window after signing in, then press Enter... ")
 
     if sync_host:
+        cookies_file = profile_dir / "Default" / "Network" / "Cookies"
+        while cookies_file.exists():
+            try:
+                with cookies_file.open("rb"):
+                    break
+            except PermissionError:
+                input("Chrome is still locking the Cookies file. Close the Chrome window completely and press Enter to retry... ")
+
         slim_dir = profile_dir.parent / "_slim_google_meet"
         copy_lightweight_profile(profile_dir, slim_dir)
         print(f"\nSyncing lightweight session (caches excluded) to {sync_host}...")
