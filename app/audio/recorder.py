@@ -48,19 +48,20 @@ class AudioRecorder:
         self._stalled_checks = 0
 
     async def check_health(self) -> bool:
-        """Return True if FFmpeg is alive and the output file is growing."""
+        """Return True while FFmpeg is alive; log stderr if it exited unexpectedly."""
         if not self.is_running:
+            if self._process is not None and self._process.stderr is not None:
+                try:
+                    err = (await asyncio.wait_for(self._process.stderr.read(), timeout=1.0)).decode("utf-8", "ignore")
+                    if err.strip():
+                        logger.error("FFmpeg exited (%s): %s", self._process.returncode, err[-500:])
+                except Exception:
+                    pass
             return False
 
         if self.output_path.exists():
-            current_size = self.output_path.stat().st_size
-            if current_size > self._last_size:
-                self._last_size = current_size
-                self._stalled_checks = 0
-                return True
-        self._stalled_checks += 1
-        # Allow up to 3 consecutive stalled checks (e.g. initial buffering)
-        return self._stalled_checks < 3
+            self._last_size = self.output_path.stat().st_size
+        return True
 
     async def stop(self) -> Path:
         """Gracefully finalize the M4A container by sending 'q' to FFmpeg."""

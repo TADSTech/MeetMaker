@@ -32,6 +32,8 @@ def build_pulse_capture_command(
         "aac",
         "-b:a",
         bitrate,
+        "-flush_packets",
+        "1",
         "-movflags",
         "+faststart",
         str(output_path),
