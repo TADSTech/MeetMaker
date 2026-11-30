@@ -641,11 +641,12 @@ async function openMeetingDetail(sessionId) {
       })
       .join("\n");
     const activityBody = `
+      ${meeting.has_thumbnail ? '<div class="detail-subhead">Latest Capture</div><img id="detailThumbImg" class="trail-photo" style="border-radius:12px; margin-bottom:12px; max-height:220px; object-fit:cover;" alt="Meeting capture" />' : ""}
       <div class="detail-subhead">Live Activity${meeting.max_duration_minutes ? ` · Auto-leave ${meeting.max_duration_minutes}m` : ""}</div>
       <pre>${escapeHtml(activityLines || "No events recorded yet.")}</pre>
     `;
 
-    const defaultTab = isActive ? "activity" : "summary";
+    const defaultTab = isActive || meeting.status === "JOIN_FAILED" ? "activity" : "summary";
 
     card.innerHTML = `
       <div class="card">
@@ -674,6 +675,16 @@ async function openMeetingDetail(sessionId) {
         </div>
       </div>
     `;
+
+    const detailThumb = document.getElementById("detailThumbImg");
+    if (detailThumb) {
+      const cached = thumbUrlCache.get(sessionId);
+      if (cached) {
+        detailThumb.src = cached;
+      } else if (!IS_DEMO_MODE) {
+        loadThumbnailForCard(sessionId, detailThumb);
+      }
+    }
 
     card.querySelectorAll(".detail-tab").forEach((tab) => {
       tab.addEventListener("click", () => {

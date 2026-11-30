@@ -90,7 +90,21 @@ class GoogleMeetProvider(MeetingProvider):
             await self._page.wait_for_timeout(3000)
 
             if "accounts.google.com" in self._page.url.lower():
-                self.last_error = "Authentication required (redirected to Google Sign-In)."
+                self.last_error = "Authentication required (redirected to Google Sign-In). Run scripts/meet_login.py --sync."
+                return ProviderStatus.FAILED
+
+            body_text = (await self._page.locator("body").inner_text(timeout=5000)).lower()
+            if "you can't join this video call" in body_text:
+                has_state = (self.profile_dir / "storage_state.json").exists()
+                hint = (
+                    "Ensure the signed-in Google account is invited or allowed by the host."
+                    if has_state
+                    else "No storage_state.json found — run scripts/meet_login.py --sync <vps> first."
+                )
+                self.last_error = f"Google Meet: 'You can't join this video call'. {hint}"
+                return ProviderStatus.FAILED
+            if "check your meeting code" in body_text or "invalid video call name" in body_text:
+                self.last_error = "Invalid or expired Google Meet link."
                 return ProviderStatus.FAILED
 
             # Mute microphone and turn off camera using keyboard shortcuts (Ctrl+D / Ctrl+E)
@@ -98,11 +112,14 @@ class GoogleMeetProvider(MeetingProvider):
             await self._page.keyboard.press("Control+e")
             await self._page.wait_for_timeout(500)
 
-            # Click "Join now" or "Ask to join"
+            # Click "Join now", "Ask to join", or "Switch here"
             join_selectors = [
                 'button:has-text("Join now")',
                 'button:has-text("Ask to join")',
                 'button:has-text("Switch here")',
+                'button:has-text("Join anyway")',
+                '[role="button"]:has-text("Join now")',
+                '[role="button"]:has-text("Ask to join")',
             ]
             clicked = False
             for selector in join_selectors:
