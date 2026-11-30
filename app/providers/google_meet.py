@@ -183,7 +183,12 @@ class GoogleMeetProvider(MeetingProvider):
         if any(phrase in body_text for phrase in ended_phrases):
             return ProviderStatus.ENDED
 
-        waiting_phrases = ("asking to be let in", "you'll join the call when someone lets you in")
+        waiting_phrases = (
+            "asking to be let in",
+            "you'll join the call when someone lets you in",
+            "someone will let you in soon",
+            "waiting for the host",
+        )
         if any(phrase in body_text for phrase in waiting_phrases):
             return ProviderStatus.WAITING_ROOM
 

@@ -6,6 +6,7 @@ let unlockedApiKey = null;
 let failedPinAttempts = 0;
 let pinLockedUntil = 0;
 const thumbUrlCache = new Map();
+const audioUrlCache = new Map();
 
 const ENC_STORAGE_KEY = "meetmaker_enc_key";
 const BIO_ENC_KEY = "meetmaker_bio_enc";
@@ -583,6 +584,35 @@ async function loadMeetings() {
   }
 }
 
+async function loadAudioForDetail(sessionId, audioEl, downloadBtn) {
+  try {
+    let objUrl = audioUrlCache.get(sessionId);
+    if (!objUrl) {
+      const headers = {};
+      const key = getApiKey();
+      if (key) headers["X-API-Key"] = key;
+      const res = await fetch(`/api/recordings/${sessionId}/download`, { headers });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      objUrl = URL.createObjectURL(blob);
+      audioUrlCache.set(sessionId, objUrl);
+    }
+    if (audioEl && audioEl.isConnected) {
+      audioEl.src = objUrl;
+      audioEl.classList.remove("hidden");
+    }
+    if (downloadBtn && downloadBtn.isConnected) {
+      downloadBtn.classList.remove("hidden");
+      downloadBtn.onclick = () => {
+        const a = document.createElement("a");
+        a.href = objUrl;
+        a.download = `${sessionId}.m4a`;
+        a.click();
+      };
+    }
+  } catch (_) {}
+}
+
 function formatBytes(bytes) {
   if (!bytes || bytes <= 0) return "0 KB";
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -669,8 +699,10 @@ async function openMeetingDetail(sessionId) {
         <div id="tabActions" class="detail-content ${defaultTab === "actions" ? "" : "hidden"}">${actionsBody}</div>
         <div id="tabTranscript" class="detail-content ${defaultTab === "transcript" ? "" : "hidden"}">${transcriptBody}</div>
         <div id="tabActivity" class="detail-content ${defaultTab === "activity" ? "" : "hidden"}">${activityBody}</div>
+        ${meeting.recording_size_bytes ? '<div class="detail-subhead">Recording</div><audio id="detailAudioPlayer" controls class="hidden" style="width:100%; margin-top:6px;"></audio>' : ""}
         ${meeting.error_message ? `<div class="detail-subhead">Error</div><pre>${escapeHtml(meeting.error_message)}</pre>` : ""}
         <div class="detail-actions">
+          ${meeting.recording_size_bytes ? '<button class="secondary-btn hidden" id="downloadAudioBtn" type="button">Download .m4a</button>' : ""}
           ${isActive ? '<button class="danger-btn" id="stopMeetingBtn" type="button">Stop &amp; Finalize</button>' : '<button class="danger-btn" id="deleteMeetingBtn" type="button">Delete Session</button>'}
         </div>
       </div>
@@ -684,6 +716,12 @@ async function openMeetingDetail(sessionId) {
       } else if (!IS_DEMO_MODE) {
         loadThumbnailForCard(sessionId, detailThumb);
       }
+    }
+
+    const audioEl = document.getElementById("detailAudioPlayer");
+    const dlBtn = document.getElementById("downloadAudioBtn");
+    if (audioEl && !IS_DEMO_MODE && !isActive) {
+      loadAudioForDetail(sessionId, audioEl, dlBtn);
     }
 
     card.querySelectorAll(".detail-tab").forEach((tab) => {
