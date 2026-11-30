@@ -20,6 +20,8 @@ def build_pulse_capture_command(
     return [
         "ffmpeg",
         "-y",
+        "-thread_queue_size",
+        "1024",
         "-f",
         "pulse",
         "-i",

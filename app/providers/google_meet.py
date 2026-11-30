@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 from pathlib import Path
 
 from app.providers.base import MeetingProvider, ProviderStatus
@@ -33,20 +34,27 @@ class GoogleMeetProvider(MeetingProvider):
 
         logger.info("Launching Chromium with profile %s", self.profile_dir)
         self._playwright = await async_playwright().start()
+        pulse_env = dict(os.environ)
+        pulse_env.setdefault("PULSE_SINK", "meetmaker_sink")
+        launch_args = [
+            "--use-fake-ui-for-media-stream",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-blink-features=AutomationControlled",
+            "--autoplay-policy=no-user-gesture-required",
+        ]
+        if self.headless:
+            launch_args.append("--headless=new")
+
         self._context = await self._playwright.chromium.launch_persistent_context(
             user_data_dir=str(self.profile_dir),
             headless=self.headless,
+            env=pulse_env,
             user_agent=(
                 "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             ),
-            args=[
-                "--use-fake-ui-for-media-stream",
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-blink-features=AutomationControlled",
-                "--autoplay-policy=no-user-gesture-required",
-            ],
+            args=launch_args,
             permissions=["microphone", "camera"],
         )
         self._page = self._context.pages[0] if self._context.pages else await self._context.new_page()
