@@ -17,11 +17,13 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
+import time
 import urllib.request
 
 
-def find_system_browser() -> str | None:
-    """Locate an already-installed Chromium-based browser on Windows, macOS, or Linux."""
+def find_system_browsers() -> list[str]:
+    """Return all already-installed Chromium-based browsers on Windows, macOS, or Linux."""
     system = platform.system()
     candidates: list[str] = []
 
@@ -30,30 +32,36 @@ def find_system_browser() -> str | None:
         prog_files = os.environ.get("PROGRAMFILES", r"C:\Program Files")
         prog_x86 = os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
         candidates = [
+            rf"{prog_files}\BraveSoftware\Brave-Browser\Application\brave.exe",
+            rf"{local_app}\BraveSoftware\Brave-Browser\Application\brave.exe",
+            rf"{prog_x86}\Microsoft\Edge\Application\msedge.exe",
+            rf"{prog_files}\Microsoft\Edge\Application\msedge.exe",
             rf"{prog_files}\Google\Chrome\Application\chrome.exe",
             rf"{prog_x86}\Google\Chrome\Application\chrome.exe",
             rf"{local_app}\Google\Chrome\Application\chrome.exe",
-            rf"{prog_x86}\Microsoft\Edge\Application\msedge.exe",
-            rf"{prog_files}\Microsoft\Edge\Application\msedge.exe",
-            rf"{prog_files}\BraveSoftware\Brave-Browser\Application\brave.exe",
-            rf"{local_app}\BraveSoftware\Brave-Browser\Application\brave.exe",
         ]
     elif system == "Darwin":
         candidates = [
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
             "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         ]
     else:
-        for name in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"):
+        for name in ("brave-browser", "microsoft-edge", "google-chrome", "chromium", "chromium-browser"):
             found = shutil.which(name)
             if found:
-                return found
+                candidates.append(found)
 
+    seen: list[str] = []
     for path in candidates:
-        if path and Path(path).exists():
-            return path
-    return None
+        if path and Path(path).exists() and path not in seen:
+            seen.append(path)
+    return seen
+
+
+def find_system_browser() -> str | None:
+    browsers = find_system_browsers()
+    return browsers[0] if browsers else None
 
 
 def _cdp_get_cookies(port: int = 9222) -> list[dict]:
@@ -157,31 +165,58 @@ def _to_playwright_cookies(cdp_cookies: list[dict]) -> list[dict]:
     return out
 
 
+def _wait_for_cdp(port: int, timeout: float = 8.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=1) as resp:
+                if resp.status == 200:
+                    return True
+        except Exception:
+            time.sleep(0.4)
+    return False
+
+
 def local_login(profile_dir: Path, sync_host: str | None) -> None:
-    browser = find_system_browser()
-    if not browser:
-        print("No installed Chrome/Edge/Brave found. Use --remote <ssh-host> instead.")
+    browsers = find_system_browsers()
+    if not browsers:
+        print("No installed Brave/Edge/Chrome found. Use --remote <ssh-host> instead.")
         sys.exit(1)
 
     profile_dir.mkdir(parents=True, exist_ok=True)
     port = 9222
-    print(f"Using system browser: {browser}")
-    print(f"Profile directory:    {profile_dir.resolve()}")
-    print("\n1. Sign into your Google account in the browser window that opens.")
+    tmp_profile = Path(tempfile.mkdtemp(prefix="mm_cdp_"))
+    proc = None
+
+    for browser in browsers:
+        print(f"Launching browser: {browser}")
+        proc = subprocess.Popen(
+            [
+                browser,
+                f"--user-data-dir={tmp_profile}",
+                f"--remote-debugging-port={port}",
+                "--new-window",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "https://accounts.google.com/ServiceLogin?continue=https://meet.google.com/",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if _wait_for_cdp(port, timeout=8.0):
+            break
+        print(f"Browser did not expose CDP on port {port}; trying next browser...")
+        proc.terminate()
+        proc = None
+
+    if proc is None:
+        shutil.rmtree(tmp_profile, ignore_errors=True)
+        print("Could not launch a local browser with CDP. Use --remote <ssh-host> instead.")
+        sys.exit(1)
+
+    print("\n1. Sign into your Google account in the browser window that just opened.")
     print("2. Wait until you land on https://meet.google.com (signed in).")
     print("3. Leave the window open and press Enter here.\n")
-
-    proc = subprocess.Popen(
-        [
-            browser,
-            f"--user-data-dir={profile_dir.resolve()}",
-            f"--remote-debugging-port={port}",
-            "--new-window",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "https://accounts.google.com/ServiceLogin?continue=https://meet.google.com/",
-        ]
-    )
 
     try:
         while True:
@@ -201,6 +236,11 @@ def local_login(profile_dir: Path, sync_host: str | None) -> None:
         print(f"Saved {len(pw_cookies)} Google cookies to {state_file} ({state_file.stat().st_size // 1024 + 1} KB)")
     finally:
         proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            pass
+        shutil.rmtree(tmp_profile, ignore_errors=True)
 
     if sync_host:
         print(f"Uploading storage_state.json to {sync_host}...")
