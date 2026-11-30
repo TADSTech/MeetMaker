@@ -32,7 +32,16 @@ MeetMaker is a record-first, self-hosted meeting agent with deferred transcripti
    ```
    Edit `.env` to add your `MEETMAKER_LLM_API_KEY` (Gemini), optional `MEETMAKER_LLM_FALLBACK_API_KEY` (OpenRouter), and `MEETMAKER_NTFY_TOPIC`.
 
-3. **Build and start:**
+3. **Sign into Google Meet (one-time, zero extra downloads):**
+   ```bash
+   # Uses your existing Chrome/Edge locally and syncs only session files (no caches) to your VPS:
+   python3 scripts/meet_login.py --sync user@your-vps
+
+   # Or sign in directly on an instabox/desktop VPS (0 MB local storage):
+   python3 scripts/meet_login.py --remote instabox
+   ```
+
+4. **Build and start:**
    ```bash
    docker compose up -d --build
    ```
