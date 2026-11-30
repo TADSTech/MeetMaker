@@ -167,8 +167,9 @@ def local_login(profile_dir: Path, sync_host: str | None) -> None:
     port = 9222
     print(f"Using system browser: {browser}")
     print(f"Profile directory:    {profile_dir.resolve()}")
-    print("\n1. Sign into https://meet.google.com in the browser window that opens.")
-    print("2. Leave the window open and press Enter here once you are signed in.\n")
+    print("\n1. Sign into your Google account in the browser window that opens.")
+    print("2. Wait until you land on https://meet.google.com (signed in).")
+    print("3. Leave the window open and press Enter here.\n")
 
     proc = subprocess.Popen(
         [
@@ -178,17 +179,22 @@ def local_login(profile_dir: Path, sync_host: str | None) -> None:
             "--new-window",
             "--no-first-run",
             "--no-default-browser-check",
-            "https://meet.google.com/",
+            "https://accounts.google.com/ServiceLogin?continue=https://meet.google.com/",
         ]
     )
 
     try:
-        input("Press Enter AFTER you finish signing into Google Meet... ")
-        cdp_cookies = _cdp_get_cookies(port)
-        pw_cookies = _to_playwright_cookies(cdp_cookies)
-        if not pw_cookies:
-            print("Warning: No Google cookies captured. Make sure you signed in before pressing Enter.")
-            sys.exit(1)
+        while True:
+            input("Press Enter AFTER you finish signing into Google Meet... ")
+            cdp_cookies = _cdp_get_cookies(port)
+            pw_cookies = _to_playwright_cookies(cdp_cookies)
+            cookie_names = {c["name"] for c in pw_cookies}
+            if cookie_names & {"SID", "HSID", "__Secure-1PSID", "__Secure-3PSID"}:
+                break
+            print(
+                "Not signed in yet (no Google auth cookies found). "
+                "Complete Google Sign-In in the opened browser window, then press Enter again."
+            )
 
         state_file = profile_dir / "storage_state.json"
         state_file.write_text(json.dumps({"cookies": pw_cookies}, indent=2), encoding="utf-8")

@@ -36,10 +36,15 @@ class GoogleMeetProvider(MeetingProvider):
         self._context = await self._playwright.chromium.launch_persistent_context(
             user_data_dir=str(self.profile_dir),
             headless=self.headless,
+            user_agent=(
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
             args=[
                 "--use-fake-ui-for-media-stream",
                 "--no-sandbox",
                 "--disable-dev-shm-usage",
+                "--disable-blink-features=AutomationControlled",
                 "--autoplay-policy=no-user-gesture-required",
             ],
             permissions=["microphone", "camera"],
@@ -69,14 +74,21 @@ class GoogleMeetProvider(MeetingProvider):
             logger.debug("Screenshot capture failed: %s", exc)
             return False
 
+    async def _has_google_auth_cookies(self) -> bool:
+        if self._context is None:
+            return False
+        cookies = await self._context.cookies("https://meet.google.com")
+        names = {c.get("name") for c in cookies}
+        return bool(names & {"SID", "HSID", "SSID", "__Secure-1PSID", "__Secure-3PSID"})
+
     async def authenticate(self) -> bool:
         """Check whether the persistent profile is signed into Google."""
         await self._ensure_browser()
         assert self._page is not None
         await self._page.goto("https://meet.google.com/", wait_until="domcontentloaded", timeout=30000)
         url = self._page.url.lower()
-        if "accounts.google.com" in url:
-            self.last_error = "Google account not signed in. Please authenticate the browser profile."
+        if "accounts.google.com" in url or "workspace.google.com" in url or not await self._has_google_auth_cookies():
+            self.last_error = "Google account not signed in. Run scripts/meet_login.py --sync <vps>."
             return False
         return True
 
@@ -107,11 +119,11 @@ class GoogleMeetProvider(MeetingProvider):
 
             body_text = (await self._page.locator("body").inner_text(timeout=5000)).lower()
             if "you can't join this video call" in body_text:
-                has_state = (self.profile_dir / "storage_state.json").exists()
+                is_signed_in = await self._has_google_auth_cookies()
                 hint = (
-                    "Ensure the signed-in Google account is invited or allowed by the host."
-                    if has_state
-                    else "No storage_state.json found — run scripts/meet_login.py --sync <vps> first."
+                    "Signed-in Google account is not invited or allowed by the host."
+                    if is_signed_in
+                    else "Browser is NOT signed into Google (only marketing cookies found). Run: python scripts/meet_login.py --sync instabox"
                 )
                 self.last_error = f"Google Meet: 'You can't join this video call'. {hint}"
                 return ProviderStatus.FAILED
